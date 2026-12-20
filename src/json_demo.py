@@ -6,7 +6,7 @@ JSON 数据进到分析引擎里只有两条路：
      （DuckDB `json_extract`、Polars `str.json_decode`）
 
 这两条路两个引擎都能走，但差别很大：
-  · 类型推断：DuckDB 自己猜；Polars 2.1 的 `str.json_decode` **必须你先把 schema 写出来**
+  · 类型推断：DuckDB 自己猜；Polars 2.2 的 `str.json_decode` **必须你先把 schema 写出来**
   · 取字段：DuckDB 可以在 SQL 里一路点进去（`props.campaign.id`）；
     Polars 没有「JSON 路径取值」这回事，只能整份解码成 struct 再取字段
   · 返回类型：DuckDB 的 `json_extract` 返回的是 **JSON 类型**（不是数字！），
@@ -320,7 +320,7 @@ def scenario_extract(con) -> None:
         pl.DataFrame({"j": [raw]}).with_columns(pl.col("j").str.json_decode())
     except Exception as exc:
         print(f"      {type(exc).__name__}: {str(exc).splitlines()[0]}")
-    print("    —— Polars 2.1 的 str.json_decode 推断不了类型，必须显式给 dtype。")
+    print(f"    —— Polars {pl.__version__} 的 str.json_decode 推断不了类型，必须显式给 dtype。")
     print("    DuckDB 那边则是自己猜（read_json_auto），但你也可以用 columns= 显式指定。")
 
 
@@ -460,9 +460,12 @@ def scenario_performance(con, repeat: int) -> None:
 
     duck_med = float(np.median(duck_times))
     polars_med = float(np.median(polars_times))
-    ratio = max(duck_med, polars_med) / min(duck_med, polars_med)
-    faster = "DuckDB" if duck_med < polars_med else "Polars"
-    print(f"\n  · DuckDB {duck_med:.0f} ms vs Polars {polars_med:.0f} ms")
+    # 比值用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_s = f"{duck_med:.1f}"
+    polars_s = f"{polars_med:.1f}"
+    ratio = max(float(duck_s), float(polars_s)) / min(float(duck_s), float(polars_s))
+    faster = "DuckDB" if float(duck_s) < float(polars_s) else "Polars"
+    print(f"\n  · DuckDB {float(duck_s):.0f} ms vs Polars {float(polars_s):.0f} ms")
     if ratio < 1.15:
         print(f"    差距在 {ratio:.2f}× 以内 —— 基本上打平，解析 NDJSON 不是这两边的分水岭。")
     else:

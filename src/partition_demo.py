@@ -486,13 +486,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, n_files: int, repeat: i
     p_one = bench(pol_full, one)
 
     print("  全表聚合：")
+    # 比值用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    d_many_s, p_many_s = common.format_ms(d_many), common.format_ms(p_many)
+    d_one_s, p_one_s = common.format_ms(d_one), common.format_ms(p_one)
     print(
-        f"    {n_files} 个小文件   DuckDB {common.format_ms(d_many):>9} ms   "
-        f"Polars {common.format_ms(p_many):>9} ms   比值 {d_many / p_many:.2f}×"
+        f"    {n_files} 个小文件   DuckDB {d_many_s:>9} ms   "
+        f"Polars {p_many_s:>9} ms   比值 {float(d_many_s) / float(p_many_s):.2f}×"
     )
     print(
-        f"    1 个大文件        DuckDB {common.format_ms(d_one):>9} ms   "
-        f"Polars {common.format_ms(p_one):>9} ms   比值 {d_one / p_one:.2f}×"
+        f"    1 个大文件        DuckDB {d_one_s:>9} ms   "
+        f"Polars {p_one_s:>9} ms   比值 {float(d_one_s) / float(p_one_s):.2f}×"
     )
     print()
 
@@ -506,26 +509,24 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, n_files: int, repeat: i
         lambda: pl.scan_parquet(many).select("id").filter(pl.col("id") < 1000).collect()
     )
     print("  列裁剪 + 谓词下推（只读 id 列并过滤）：")
-    print(f"    DuckDB  {common.format_ms(d_pruned):>10} ms")
-    print(f"    Polars  {common.format_ms(p_pruned):>10} ms")
-    print(f"    比值    {d_pruned / p_pruned:.2f}×")
+    d_pruned_s, p_pruned_s = common.format_ms(d_pruned), common.format_ms(p_pruned)
+    print(f"    DuckDB  {d_pruned_s:>10} ms")
+    print(f"    Polars  {p_pruned_s:>10} ms")
+    print(f"    比值    {float(d_pruned_s) / float(p_pruned_s):.2f}×")
     print()
     print("  说明：两边都是「开文件 → 读 → 聚合」，口径一致，取多次的最小值。")
     print()
     print("  同一份数据、同样行数，**文件数从 200 降到 1**：")
-    print(
-        f"    DuckDB  {common.format_ms(d_many)} ms → {common.format_ms(d_one)} ms"
-        f"（{d_many / d_one:.1f}× 快）"
-    )
-    print(
-        f"    Polars  {common.format_ms(p_many)} ms → {common.format_ms(p_one)} ms"
-        f"（{p_many / p_one:.1f}× 快）"
-    )
+    print(f"    DuckDB  {d_many_s} ms → {d_one_s} ms（{float(d_many_s) / float(d_one_s):.1f}× 快）")
+    print(f"    Polars  {p_many_s} ms → {p_one_s} ms（{float(p_many_s) / float(p_one_s):.1f}× 快）")
     print("  两个引擎都因为「少开 199 个文件」快了一大截 ——")
     print("  **小文件场景的瓶颈是文件数，不是引擎快慢。**")
     print()
     if d_many > p_many:
-        print(f"  这一档 Polars 快（{d_many / p_many:.1f}×），但绝对时间都在个位数毫秒 ——")
+        print(
+            f"  这一档 Polars 快（{float(d_many_s) / float(p_many_s):.1f}×），"
+            "但绝对时间都在个位数毫秒 ——"
+        )
         print("  数据量再大一些，这个差距就会被摊薄，别拿这个当选型依据。")
     else:
         print("  这一档两边接近，绝对时间都在个位数毫秒 ——")

@@ -5,7 +5,7 @@ DuckDB 把这件事做成了**内置函数**：
 
     SELECT levenshtein(a, b), jaro_similarity(a, b), hamming(a, b) FROM t;
 
-**Polars 完全没有这一层** —— 47 个字符串方法里一个都没有，
+**Polars 完全没有这一层** —— 字符串方法里一个都没有，
 整个 Expr API 里也搜不到。要用只能自己写（`map_elements` + Python 函数）。
 
 这个 demo 除了讲「有没有」，更要讲一个**版本之间变了语义**的坑：
@@ -953,7 +953,11 @@ def main() -> None:
     print("小结")
     print("=" * 74)
     print("  ❌ 能力差距：DuckDB 有 8 个内置的字符串相似度/编辑距离函数，")
-    print("     Polars 47 个字符串方法里一个都没有，整个 Expr API 里也没有。")
+    n_str = len(polars_str_methods())
+    n_expr = len([n for n in dir(pl.col("a")) if not n.startswith("_")])
+    print(
+        f"     Polars {n_str} 个字符串方法里一个都没有，整个 Expr API（{n_expr} 个方法）里也没有。"
+    )
     print("  ⚠️ 版本之间变了语义：2.0.0 上这 8 个函数**全部按 UTF-8 字节算**，")
     print("     2.0.1 全改成了**按字符算** —— 同一个阈值 `levenshtein <= 2`，")
     print("     两个版本判出来的集合不一样，而且**不报错、不告警**。")

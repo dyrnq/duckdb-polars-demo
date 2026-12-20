@@ -347,7 +347,7 @@ def scenario_window_frame(con: duckdb.DuckDBPyConnection, df: pl.DataFrame) -> N
 def scenario_rolling(con: duckdb.DuckDBPyConnection, df: pl.DataFrame) -> None:
     section("第 7 节 · 滚动窗口：Polars 没有 by=，边界行也给得不一样")
 
-    print("  Polars 2.1 的 rolling_mean 签名：")
+    print(f"  Polars {pl.__version__} 的 rolling_mean 签名：")
     print("    rolling_mean(window_size, weights=None, *, min_samples=None, center=False)")
     print()
     print("  → **没有 `by=` 参数** —— 也就是说「按时间列滚动」（每分钟一个窗口，")
@@ -543,12 +543,12 @@ def scenario_timing(con: duckdb.DuckDBPyConnection, rows: int, repeat: int) -> N
         if duck_med < pol_med:
             print(
                 f"    → **这一档 DuckDB 更快**：{duck_med:.1f} ms vs {pol_med:.1f} ms"
-                f"（DuckDB 是 Polars 的 {duck_med / pol_med:.2f}×）"
+                f"（DuckDB 是 Polars 的 {round(duck_med, 1) / round(pol_med, 1):.2f}×）"
             )
         else:
             print(
                 f"    → **这一档 Polars 更快**：{pol_med:.1f} ms vs {duck_med:.1f} ms"
-                f"（Polars 是 DuckDB 的 {pol_med / duck_med:.2f}×）"
+                f"（Polars 是 DuckDB 的 {round(pol_med, 1) / round(duck_med, 1):.2f}×）"
             )
         print()
 
@@ -594,13 +594,16 @@ def scenario_timing(con: duckdb.DuckDBPyConnection, rows: int, repeat: int) -> N
     duck_group = breakdown[2][1]
     pol_sort = breakdown[3][1]
     pol_full = breakdown[4][1]
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_only_s, duck_group_s = f"{duck_only:.2f}", f"{duck_group:.2f}"
+    pol_sort_s, pol_full_s = f"{pol_sort:.2f}", f"{pol_full:.2f}"
     print("  → DuckDB 那一侧：切桶这一步几乎不花时间")
-    print(f"    （count(*) {breakdown[0][1]:.2f} ms → 只算 time_bucket {duck_only:.2f} ms），")
-    print(f"    大头在后面的哈希聚合：time_bucket + GROUP BY + sum {duck_group:.2f} ms，")
-    print(f"    是「只算 time_bucket」的 {duck_group / duck_only:.1f}×。")
+    print(f"    （count(*) {breakdown[0][1]:.2f} ms → 只算 time_bucket {duck_only_s} ms），")
+    print(f"    大头在后面的哈希聚合：time_bucket + GROUP BY + sum {duck_group_s} ms，")
+    print(f"    是「只算 time_bucket」的 {float(duck_group_s) / float(duck_only_s):.1f}×。")
     print("  → Polars 那一侧：group_by_dynamic 要求输入**已排序**，")
-    print(f"    光 sort 就 {pol_sort:.2f} ms —— 占它整个 group_by_dynamic + agg")
-    print(f"    （{pol_full:.2f} ms）的 {pol_sort / pol_full * 100:.0f}%。")
+    print(f"    光 sort 就 {pol_sort_s} ms —— 占它整个 group_by_dynamic + agg")
+    print(f"    （{pol_full_s} ms）的 {float(pol_sort_s) / float(pol_full_s) * 100:.0f}%。")
     print()
 
     small_duck_wins = results["小规模"]["duck"] < results["小规模"]["pol"]
@@ -669,7 +672,7 @@ def main() -> None:
     print("  4. **label 只改桶的名字**，不改桶里装了什么 —— 但下游拿桶名去 join")
     print("     的话，这就是实打实的对不上。")
     print()
-    print("  5. **滚动窗口**：Polars 2.1 的 `rolling_mean` 没有 `by=`（按时间列滚动")
+    print(f"  5. **滚动窗口**：Polars {pl.__version__} 的 `rolling_mean` 没有 `by=`（按时间列滚动")
     print("     没有直接对应物）；而且默认 `min_samples=window_size`，")
     print("     开头几行给 NULL，DuckDB 的窗口函数给的是部分窗口的平均值。")
     print()

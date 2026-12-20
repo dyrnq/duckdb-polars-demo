@@ -7,6 +7,8 @@
   DuckDB 2.0 **没有 `CREATE MATERIALIZED VIEW`**（ParserException）。
 * Polars：`LazyFrame` 是「内存里的惰性计划」，可以当视图用，但**没有名字、不落盘**；
   「宏」对应的是 Python 函数；序列、触发器一律没有。
+  （2.2 起 Polars 的 **SQL 方言**里也有 `CREATE VIEW` / `CREATE MACRO` 了 ——
+  但它们**只活在那个 `SQLContext` 对象里**，换个 context 就没了，还是没有持久性。）
 
 这个场景要回答：迁到 Polars 之后，DuckDB 里那些「建一次、用很多次」的对象
 各自换成什么，以及哪些是 Polars 根本接不住的。
@@ -106,14 +108,28 @@ def scenario_view(db_path: Path) -> None:
     print("    lf = df.lazy().filter(pl.col('amount') >= 100)")
     print(f"    lf.collect() -> {lf.collect().height} 行")
     print("    但它跟 DuckDB 的视图差着三样东西：**没有名字、只在内存里、进程退出就没了**。")
-    print("    （Polars 2.1 有 `LazyFrame.serialize()`，能存下的是**执行计划**，")
+    print(f"    （Polars {pl.__version__} 有 `LazyFrame.serialize()`，能存下的是**执行计划**，")
     print("      不是一段你能读懂、能改的 SQL 文本，也没法在数据库里注册。）")
 
     print("\n→ 两条要记住的：")
     print("  · DuckDB 的 `CREATE VIEW` 是**持久对象**：写进 `.duckdb` 文件，重连还在。")
     print("    对账：上面两次查询拿到的是同一批行，只是隔了一次关库重开。")
-    print("  · Polars 没有「命名对象」这个概念。`LazyFrame` 是个变量名，不是对象名；")
+    print("  · Polars 的 `LazyFrame` 是个变量名，不是对象名；")
     print("    想留下来只能自己写文件（parquet / IPC），那是**数据**，不是**视图**。")
+
+    # 2.2 起 Polars 的 SQL 方言里也有 CREATE VIEW 了 —— 但只活在那个 context 里。
+    print("\n  （2.2 起 Polars 的 SQL 方言里也有 `CREATE VIEW` 了 —— 但它**只活在 context 里**：）")
+    ctx = pl.SQLContext()
+    ctx.execute("create view v as select 42 as z")
+    v_rows = ctx.execute("select * from v", eager=True).rows()
+    print(f"    create view v as select 42 as z -> {v_rows}")
+    ctx2 = pl.SQLContext()
+    try:
+        ctx2.execute("select * from v", eager=True)
+        print("    换个 context 还能查到 v")
+    except Exception as exc:
+        print(f"    换个 context 查 v -> {type(exc).__name__}: {str(exc).splitlines()[0]}")
+    print("    → 有名字了，但**没有持久性** —— 还是活不过那个 Python 对象。")
 
 
 # ---------------------------------------------------------------- 2. 视图是配方
@@ -207,6 +223,21 @@ def scenario_macro(db_path: Path) -> None:
     print("    `def add_tax(x, rate): return x * (1 + rate)`。")
     print("    区别是：Python 函数活在一个进程里，没有名字、不能被 SQL 文本引用；")
     print("    而 DuckDB 的宏写在 `.duckdb` 文件里，任何连接都能 `add_tax(...)`。")
+
+    # 2.2 起 Polars 的 SQL 方言里也有 CREATE MACRO 了 —— 但同样只活在那个 context 里。
+    print("\n  （2.2 起 Polars 的 SQL 方言里也有 `CREATE MACRO` 了：）")
+    ctx = pl.SQLContext()
+    for stmt in ("create macro m(x) as x + 1", "select m(1) as r"):
+        try:
+            print(f"    {stmt:<28} -> {ctx.execute(stmt, eager=True).rows()}")
+        except Exception as exc:
+            print(f"    {stmt:<28} -> {type(exc).__name__}: {str(exc).splitlines()[0]}")
+    try:
+        pl.SQLContext().execute("select m(1) as r", eager=True)
+        print("    换个 context 还能调到 m")
+    except Exception as exc:
+        print(f"    换个 context 调 m -> {type(exc).__name__}: {str(exc).splitlines()[0]}")
+    print("    → 有名字了，但**没有持久性** —— 换个 context 就没了。")
 
 
 # ---------------------------------------------------------------- 4. 序列

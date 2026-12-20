@@ -6,16 +6,18 @@
 本机实测（8 核，100 万行 × 10 列，ZSTD，1 个行组）：
 
     reader         冷进程      热进程(2)   热进程(3)
-    carquet          64.2         40.1        45.8
-    Polars          101.2         45.6        63.6
-    pyarrow         112.0         35.0        35.8
-    DuckDB→Arrow    118.5        107.0       109.2
+    carquet          74.2         43.8        37.9
+    Polars           67.5         25.6        22.7
+    pyarrow         116.3         34.7        38.4
+    DuckDB→Arrow    128.3        113.1       103.7
+
+（同一份代码连跑 5 遍，每格取中位数。）
 
 三个必须记住的实测结论：
 
 > **① 口径不对，数字能差百倍。**
 >
-> 同一个文件、同一份数据，最快的一次 15 ms、最慢的一次 1513 ms（`fetchall()`）。
+> 同一个文件、同一份数据，最快的一次 15 ms、最慢的一次 1535 ms（`fetchall()`）。
 > 差在哪：冷进程还是热进程、读整表还是读一列、DuckDB 用哪个物化端点。
 > **报一个「读 parquet 花了 X ms」而不说口径，等于没报。**
 
@@ -23,14 +25,14 @@
 >
 > DuckDB 的 parquet 扫描恒定 52 ms（线程数从 1 加到 8 一点没变 ——
 > 它的扫描是**按行组并行**的，这份文件只有 1 个行组，用不上），
-> 后面还串着「收集结果 96 ms + 转 Arrow 16 ms」。
+> 后面还串着「收集结果 96 ms + 转 Arrow 14 ms」。
 > 它的 reader 不慢，**它的产物管道长**。
 
 > **③ 没有永远的赢家 —— 行组数决定谁能用上并行。**
 >
-> 1 个行组的文件：carquet 最快，Polars 紧随其后。
-> 拆成 8 个行组：Polars 用上了行组级并行（快近 4 倍），DuckDB 也跟上，
-> 而单线程 SIMD 的 carquet 因为文件变大了反而变慢。
+> 1 个行组的文件：Polars 最快（28.7 ms）。
+> 拆成 8 个行组：DuckDB 用上了行组级并行（快 2.2 倍），Polars 也快了 1.3 倍，
+> 而单线程 SIMD 的 carquet 因为文件变大了没占到便宜（41.2 → 43.1 ms，幅度在噪声里）。
 > **选 reader 之前先看你的文件有几个行组。**
 
 carquet 是**可选依赖**（第三方纯 C 的 Parquet 库，MIT）：
@@ -88,7 +90,8 @@ MEASURED_MS: list[float] = []
 # 每个 reader 的实测结果：label → (冷进程中位, 热进程第 2 次, 热进程第 3 次)
 READER_RESULTS: dict[str, tuple[float, float, float]] = {}
 # 行组数的实测结果：label → (1 个行组 ms, 8 个行组 ms)
-RG_RESULTS: dict[str, tuple[float, float]] = {}
+# 存的是**表里显示的那个字符串**，别的地方拿它算倍数才对得上
+RG_RESULTS: dict[str, tuple[str, str]] = {}
 
 DUCKDB_ENDPOINTS = [
     (".arrow()（惰性流，数据还没解码）", "arrow_lazy"),
@@ -383,15 +386,17 @@ def scenario_row_groups(path: Path) -> None:
                     bucket.append((time.perf_counter() - t0) * 1000)
                     del obj
             t_one, t_two = median(one), median(two)
-            gain = t_one / t_two
+            # 比值用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+            one_s, two_s = f"{t_one:.1f}", f"{t_two:.1f}"
+            gain = float(one_s) / float(two_s)
             if gain > 1.05:
                 verdict = f"快 {gain:.1f}×"
             elif gain < 0.95:
                 verdict = f"慢 {1 / gain:.1f}×"
             else:
                 verdict = "没变"
-            RG_RESULTS[label] = (t_one, t_two)
-            rows_out.append([label, f"{t_one:.1f}", f"{t_two:.1f}", verdict])
+            RG_RESULTS[label] = (one_s, two_s)
+            rows_out.append([label, one_s, two_s, verdict])
 
         print()
         print_table(
@@ -409,7 +414,11 @@ def scenario_row_groups(path: Path) -> None:
         print()
         print("  ⚠️ 注意文件变大了：ZSTD 是**按行组独立压缩**的，行组切碎就没有冗余可压。")
         # 「谁赚谁亏」按实测说 —— 有的轮次单线程的 reader 也变慢了，不能写死。
-        slower = [(lb, b / a) for lb, (a, b) in RG_RESULTS.items() if b / a > 1.05]
+        slower = [
+            (lb, float(b) / float(a))
+            for lb, (a, b) in RG_RESULTS.items()
+            if float(b) / float(a) > 1.05
+        ]
         if slower:
             lb, ratio = slower[0]
             tail = f"单线程的 reader 净亏（{lb} 慢了 {ratio:.1f} 倍）"
@@ -424,11 +433,13 @@ def scenario_row_groups(path: Path) -> None:
         ch_rows = []
         for target, tag in ((path, f"{src_rgs} 个行组"), (multi, f"{multi_rgs} 个行组")):
             ex, sl = ab_arrow_channels(target)
-            if ex < sl:
-                verdict = f"execute() 快 {sl / ex:.2f}×"
+            # 比值用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+            ex_s, sl_s = f"{ex:.1f}", f"{sl:.1f}"
+            if float(ex_s) < float(sl_s):
+                verdict = f"execute() 快 {float(sl_s) / float(ex_s):.2f}×"
             else:
-                verdict = f"sql() 快 {ex / sl:.2f}×"
-            ch_rows.append([tag, f"{ex:.1f}", f"{sl:.1f}", verdict])
+                verdict = f"sql() 快 {float(ex_s) / float(sl_s):.2f}×"
+            ch_rows.append([tag, ex_s, sl_s, verdict])
         print_table(
             ["文件", "execute() (ms)", "sql() (ms)", "谁快"],
             ch_rows,
@@ -611,12 +622,14 @@ def scenario_init(path: Path) -> None:
             d = json.loads(out.stdout.strip().splitlines()[-1])
             init.append(d["init_ms"])
             read.append(d["read_ms"])
+        # 合计用**表里显示的那两个数**加 —— 否则读者拿表里的数字加一遍对不上
+        init_s, read_s = f"{median(init):.1f}", f"{median(read):.1f}"
         rows.append(
             [
                 label,
-                f"{median(init):.1f}",
-                f"{median(read):.1f}",
-                f"{median(init) + median(read):.1f}",
+                init_s,
+                read_s,
+                f"{float(init_s) + float(read_s):.1f}",
             ]
         )
     print_table(["reader", "初始化 (ms)", "之后的读 (ms)", "合计 (ms)"], rows, ["<", ">", ">", ">"])
@@ -657,18 +670,18 @@ def conclusion() -> None:
     hi = max(MEASURED_MS)
 
     # 3 —— 行组数：倍数和「谁赚谁亏」都从场景 2 的实测里取，不能写死
-    p_gain = RG_RESULTS["Polars"][0] / RG_RESULTS["Polars"][1]
-    d_gain = RG_RESULTS["DuckDB"][0] / RG_RESULTS["DuckDB"][1]
-    fastest_one = min(RG_RESULTS.items(), key=lambda kv: kv[1][0])
+    p_gain = float(RG_RESULTS["Polars"][0]) / float(RG_RESULTS["Polars"][1])
+    d_gain = float(RG_RESULTS["DuckDB"][0]) / float(RG_RESULTS["DuckDB"][1])
+    fastest_one = min(RG_RESULTS.items(), key=lambda kv: float(kv[1][0]))
     if "carquet" in RG_RESULTS:
         c1, c8 = RG_RESULTS["carquet"]
-        ratio = c8 / c1
+        ratio = float(c8) / float(c1)
         if ratio > 1.05:
             c_txt = f"反倒慢了（{ratio:.1f} 倍）"
         elif ratio < 0.95:
             c_txt = f"反倒快了（{1 / ratio:.1f} 倍）"
         else:
-            c_txt = f"几乎没变（{c1:.1f} → {c8:.1f} ms）"
+            c_txt = f"几乎没变（{c1} → {c8} ms）"
     else:
         c_txt = "（这轮没装 carquet，跳过）"
 
@@ -686,7 +699,7 @@ def conclusion() -> None:
    下游要的是 Arrow 还是 python 元组，决定的是这七成里的一大半。
 
 3. **行组数是选 reader 之前必须看的第一个数。**
-   1 个行组的文件，{fastest_one[0]} 最快（{fastest_one[1][0]:.1f} ms）；
+   1 个行组的文件，{fastest_one[0]} 最快（{fastest_one[1][0]} ms）；
    拆成 8 个行组，Polars 的行组级并行就吃上了（快 {p_gain:.1f} 倍），
    DuckDB 也跟上（快 {d_gain:.1f} 倍），
    单线程的 carquet {c_txt} —— 因为 ZSTD 按行组独立压缩，

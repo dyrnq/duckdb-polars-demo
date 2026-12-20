@@ -219,14 +219,17 @@ def scenario_projection(
     print(f"    {'来源':<20}{'中位 (ms)':>12}{'最快 (ms)':>12}")
     print("    " + "-" * 44)
     medians: dict[str, float] = {}
+    shown: dict[str, str] = {}
     for label, _ in sources:
         med = statistics.median(times[label])
         medians[label] = med
+        shown[label] = f"{med:.2f}"
         print(f"    {label:<20}{med:>12.2f}{min(times[label]):>12.2f}")
     print()
-    csv_med = medians["CSV 文件"]
-    duck_med = medians["DuckDB 自己的文件"]
-    pq_med = medians["Parquet 文件"]
+    # 比值用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    csv_med = float(shown["CSV 文件"])
+    duck_med = float(shown["DuckDB 自己的文件"])
+    pq_med = float(shown["Parquet 文件"])
     print(f"    → CSV（行存）比 DuckDB 自己的文件慢 **{csv_med / duck_med:.0f}×**，")
     print(f"      比 Parquet（列存）慢 **{csv_med / pq_med:.0f}×**。")
     print("      行存文件里，取一列也得把整个文件扫过一遍 —— 这是**格式**的代价，不是引擎的。")
@@ -437,20 +440,24 @@ def scenario_polars(
     print()
     print(f"    {'读法':<20}{'中位 (ms)':>12}{'最快 (ms)':>12}")
     print("    " + "-" * 44)
+    shown: dict[str, str] = {}
     for label, _ in jobs:
-        print(f"    {label:<20}{statistics.median(times[label]):>12.2f}{min(times[label]):>12.2f}")
+        med = statistics.median(times[label])
+        shown[label] = f"{med:.2f}"
+        print(f"    {label:<20}{med:>12.2f}{min(times[label]):>12.2f}")
     print()
-    pq_duck = statistics.median(times["DuckDB 读 Parquet"])
-    pq_polars = statistics.median(times["Polars 读 Parquet"])
-    csv_duck = statistics.median(times["DuckDB 读 CSV"])
-    csv_polars = statistics.median(times["Polars 读 CSV"])
-    print(f"    → Parquet（列存）：DuckDB {pq_duck:.1f} ms vs Polars {pq_polars:.1f} ms")
-    print(f"      CSV（行存）    ：DuckDB {csv_duck:.1f} ms vs Polars {csv_polars:.1f} ms")
+    # 比值一律用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    pq_duck = float(shown["DuckDB 读 Parquet"])
+    pq_polars = float(shown["Polars 读 Parquet"])
+    csv_duck = float(shown["DuckDB 读 CSV"])
+    csv_polars = float(shown["Polars 读 CSV"])
+    print(f"    → Parquet（列存）：DuckDB {pq_duck:.2f} ms vs Polars {pq_polars:.2f} ms")
+    print(f"      CSV（行存）    ：DuckDB {csv_duck:.2f} ms vs Polars {csv_polars:.2f} ms")
     print()
     if csv_polars < csv_duck:
         print("    → 注意 CSV 这一栏：**Polars 反超 DuckDB**")
         print(
-            f"      （{csv_polars:.1f} ms vs {csv_duck:.1f} ms，快 {csv_duck / csv_polars:.1f} 倍）"
+            f"      （{csv_polars:.2f} ms vs {csv_duck:.2f} ms，快 {csv_duck / csv_polars:.1f} 倍）"
         )
         print("      —— DuckDB 的 CSV 解析器比 Polars 慢。")
         print("      但这是**解析行存文本**的本事，跟列式一点关系没有。")

@@ -19,7 +19,7 @@
   2. **「2262-04-11 溢出」说的是哪个类型** —— 不是 TIMESTAMP，是 TIMESTAMP_NS。
   3. 越界时的失败方式：DuckDB 抛 ConversionError，Polars 抛 PanicException。
   4. Python 端的**静默降级**：`datetime` 悄悄变成 `str`。
-  5. Parquet 往返：极端值读得进来，但**一打印就炸**。
+  5. Parquet 往返：极端值读得进来，但**转成 Python 对象就炸**。
   6. 纳秒存住了，显示不出来。
   7. naive 的纪元换算：两边**完全一致**（这条是好消息）。
   8. 运算溢出：越界不只发生在写入，发生在**算**的时候。
@@ -402,7 +402,7 @@ def scenario_failure_mode(con: duckdb.DuckDBPyConnection) -> None:
     print()
     print("  顺带一提：Polars 的 `cast` 本身**是成功的** ——")
     print("  `pl.Series([2**63-1]).cast(pl.Datetime('us'))` 拿到的是一个合法 Series，")
-    print("  炸在**转成 Python 对象**那一步（`to_list()` / `s[0]` / `print(df)`）。")
+    print("  炸在**转成 Python 对象**那一步（`to_list()` / `s[0]`）。")
     print("  也就是说：数据一直躺在那儿没事，直到有人想把它看一眼。")
 
 
@@ -465,7 +465,7 @@ def scenario_silent_downgrade(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_parquet_roundtrip(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 5 · Parquet 往返：读得进来，一打印就炸")
+    section("场景 5 · Parquet 往返：读得进来，转成 Python 对象才炸")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUT_DIR / "extreme.parquet"
 
@@ -481,6 +481,7 @@ def scenario_parquet_roundtrip(con: duckdb.DuckDBPyConnection) -> None:
     df = pl.read_parquet(path)
     print(f"  Polars 读 parquet：**成功了**，dtype 也对：{df.schema}")
     print()
+    blown: list[str] = []
     for label, fn in [
         ("print(df)", lambda: str(df)),
         ("df['t'].to_list()", lambda: df["t"].to_list()),
@@ -493,11 +494,14 @@ def scenario_parquet_roundtrip(con: duckdb.DuckDBPyConnection) -> None:
                 detail = "没出错"
             except BaseException as exc:  # noqa: B036 —— 这里就是要接 PanicException
                 detail = f"{type(exc).__name__}: {str(exc).splitlines()[0][:70]}"
+                blown.append(label)
         print(f"    {label:20s} → {detail}")
     print()
-    print("  → 读是读进来了，**炸在「看一眼」上**。")
+    print("  → 读是读进来了，**炸在「转成 Python 对象」上**。")
     print("    数据在 Polars 内部是好的（int64 微秒），")
-    print("    但只要转成 Python 对象或者打印出来，就 panic。")
+    print(f"    但 {'、'.join(blown)} 会 panic —— 转不过去。")
+    print("    （打印这条通道 2.1 会炸、2.2 起放行；")
+    print("      to_list() 两版都炸 —— 往 Python 侧转这一步始终过不去。）")
     print()
     print("  这就是「边界值」最麻烦的地方：")
     print("    写入端不报错 → 管道一路畅通 → 到了展示/导出那一环才炸。")
@@ -656,12 +660,12 @@ def summary() -> None:
     print("     Polars 抛 `PanicException`，继承的是 **`BaseException`** ——")
     print("     `except Exception:` **接不住**。写 try/except 兜底的代码在这里兜不住。")
     print("  3. Polars 的 panic 发生在**转 Python 对象**那一步，不是 cast 那一步：")
-    print("     `cast` 成功，Series 一直好着，直到有人 `print()` 它。")
+    print("     `cast` 成功，Series 一直好着，直到有人把它转成 Python 对象。")
     print("  4. **DuckDB 在 Python 端会静默降级**：超出 Python `datetime` 范围的值")
     print("     拿回来是 `str` 而不是 `datetime` —— 不报错，类型变了。")
     print("     走 Arrow 通道则直接 `OverflowError`。")
     print("  5. **Parquet 是这条链上最安静的一环**：DuckDB 写出的上界值，")
-    print("     Polars 读得进来（dtype 还对），打印才炸。")
+    print("     Polars 读得进来（dtype 还对），转 Python 对象才炸。")
     print("  6. **纳秒在引擎里存得住**（`epoch_ns` 能取回 …789），")
     print("     但 DuckDB 转 TIMESTAMP 是四舍五入，Polars 转 Python 是截断 ——")
     print("     拿纳秒当 key，两边得自己算。")

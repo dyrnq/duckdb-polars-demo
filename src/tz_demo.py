@@ -754,11 +754,13 @@ def scenario_performance(repeat: int) -> None:
 
     duck_best = min(duck_times)
     pol_best = min(pol_times)
+    # 比值用**上面显示的那两个数**算 —— 否则读者拿数字除一遍对不上
+    duck_s, pol_s = common.format_ms(duck_best), common.format_ms(pol_best)
     print()
     print(f"  计时（重复 {repeat} 次取最快，连接复用）：")
-    print(f"    DuckDB  {common.format_ms(duck_best):>10} ms")
-    print(f"    Polars  {common.format_ms(pol_best):>10} ms")
-    print(f"    比值    {duck_best / pol_best:.2f}×")
+    print(f"    DuckDB  {duck_s:>10} ms")
+    print(f"    Polars  {pol_s:>10} ms")
+    print(f"    比值    {float(duck_s) / float(pol_s):.2f}×")
     print()
     print("  说明：两边都是「扫 parquet → 时间过滤 → 按天分组」，口径一致。")
 

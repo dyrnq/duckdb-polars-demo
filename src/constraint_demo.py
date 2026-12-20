@@ -4,7 +4,7 @@
   报错精确到哪一列、哪一个键，约束还会**存进数据库文件**，
   换个连接、换个进程再写，坏数据照样被拦下。
   `CREATE SEQUENCE` + `nextval()` 给的是**全局唯一、跨连接安全**的自增 ID。
-* Polars 2.1：**一个约束 API 都没有** —— `assert_unique()` / `assert_null_count()`
+* Polars 2.2：**一个约束 API 都没有** —— `assert_unique()` / `assert_null_count()`
   这类方法在 2.1 里**根本不存在**（`AttributeError`）。
   想检查只能自己拿 `is_duplicated()` / `null_count()` 拼，
   而且**得你自己记得在每个写入点上调用** —— 它不在写入路径上。
@@ -143,11 +143,11 @@ def scenario_constraints(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_polars(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 2 · Polars 2.1 里一个约束 API 都没有")
+    section(f"场景 2 · Polars {pl.__version__} 里一个约束 API 都没有")
 
     df = pl.DataFrame({"id": [1, 2, 2, 3, 3, 3], "v": [10, 20, 21, 30, 31, 32]})
 
-    print("  先看那些「听起来应该存在」的 API —— 它们在 Polars 2.1 里**全都不存在**：\n")
+    print(f"  先看那些「听起来应该存在」的 API —— Polars {pl.__version__} 里**全都不存在**：\n")
     for name in ["assert_unique", "assert_no_nulls", "assert_null_count", "validate"]:
         try:
             getattr(df, name)()
@@ -218,7 +218,8 @@ def scenario_polars(con: duckdb.DuckDBPyConnection) -> None:
     print("      因为它是按**整行**去重的，不是按列。")
 
     print("\n→ 这一条是本 demo 的核心：")
-    print("  · Polars 2.1 **没有约束这个概念** —— 不是「有但不一样」，是**压根没有**。")
+    print(f"  · Polars {pl.__version__} **没有约束这个概念** —— 不是「有但不一样」，")
+    print("    是**压根没有**。")
     print("    `assert_unique` 这种名字连 `AttributeError` 都给你了，一眼就知道别找了。")
     print("  · 有的是**原语**（`is_duplicated` / `null_count` / `n_unique`），")
     print("    把它们拼成「约束」是你自己的活儿，而且**没有任何强制机制**。")
@@ -534,7 +535,12 @@ def scenario_summary(con: duckdb.DuckDBPyConnection) -> None:
     section("场景 6 · 收尾：约束是「数据正确性」的事，不是「查询性能」的事")
 
     print("  把两边的能力摆在一起：\n")
-    print("  " + common.pad("能力", 26) + common.pad("DuckDB", 26) + common.pad("Polars 2.1", 26))
+    print(
+        "  "
+        + common.pad("能力", 26)
+        + common.pad("DuckDB", 26)
+        + common.pad(f"Polars {pl.__version__}", 26)
+    )
     print("  " + "-" * 78)
     rows = [
         ("主键 / 唯一", "✅ 建表时声明", "❌ 无 API，手工拼"),
@@ -557,7 +563,7 @@ def scenario_summary(con: duckdb.DuckDBPyConnection) -> None:
     print("\n→ 三条要记住的：")
     print("  · **DuckDB 的约束是声明式的**：写在 DDL 里，引擎在写入路径上替你执行，")
     print("    而且跟着数据库文件走 —— 一次投入，永久生效。")
-    print("  · **Polars 2.1 没有约束这个概念**（不是「不一样」，是「没有」）：")
+    print(f"  · **Polars {pl.__version__} 没有约束这个概念**（不是「不一样」，是「没有」）：")
     print("    只有 `is_duplicated()` / `null_count()` 这些**原语**，")
     print("    把它们拼成约束是你自己的活儿，而且**不会有人提醒你漏了哪条写入路径**。")
     print("  · **Polars 的序列也不存在**：`with_row_index()` 给的是当批次的行号，")

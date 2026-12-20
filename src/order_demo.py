@@ -12,7 +12,8 @@
      Polars 的 `sort` 默认 `maintain_order=False`，也不保证。
   4. **不稳定的后果**：`ORDER BY k LIMIT 5` 在并列处可能取到**不同的行** ——
      分页会漏行、重行，榜单的第 10 名会换人。
-  5. 线程数的影响：threads=1/2 稳定，threads=4/8 不稳定。
+  5. 线程数的影响：threads=1 稳定，threads≥2 通常不稳定
+     （偶尔也会碰巧全一样 —— 所以别拿「某次跑出来是稳的」当保证）。
   6. 字符串和中文排序：两边都是**二进制序**（UTF-8 字节序），不是本地化排序。
   7. 修复办法与代价。
 
@@ -421,6 +422,20 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, n_rows: int, repeat: in
     print("  注意 DuckDB 的 Top-N 走的是专门的 top-N 算子，比全排序快得多 ——")
     print("  「要前 10 条就别全排」这条在两边都成立。")
     print()
+    print("  两边的执行计划里都能看到 top-k：")
+    duck_plan = con.sql("EXPLAIN SELECT k, p FROM big ORDER BY k LIMIT 10").fetchall()[0][1]
+    has_top_n = "Top N" in duck_plan
+    print(f"    DuckDB  计划里有独立的 Top N 算子：{'✅' if has_top_n else '❌'}")
+    pol_plan = df.lazy().sort("k").limit(10).explain()
+    has_slice = "slice:" in pol_plan
+    print(f"    Polars  计划里 slice 被推进了排序算子：{'✅' if has_slice else '❌'}")
+    if has_slice:
+        print(f"      {pol_plan.splitlines()[0].strip()}")
+    print(
+        f"    → **两边都是 top-k，不是「排完再切」** —— "
+        f"这就是快了 {d_sort / d_topn:.1f}×（DuckDB）/ {p_sort / p_topn:.1f}×（Polars）的原因。"
+    )
+    print()
     print("  「排序要稳」的代价：")
     print("    · Polars：maintain_order=True 实测**没有可测量的额外开销**（见上面两行），")
     print("      所以直接开着。")
@@ -448,10 +463,12 @@ def summary() -> None:
     print("     「结果里没有 NaN」不等于「没有缺失值」。")
     print("  3. **两个引擎的排序默认都不保证稳定**：")
     print("     · DuckDB 的 ORDER BY 在并行排序下，同一个查询重复执行可能给出不同的并列顺序；")
-    print("       threads=1 稳定，**2 线程起就不稳定**，且每次不一样的方式都不同。")
+    print("       threads=1 稳定，**2 线程起通常就不稳定**（偶尔也会碰巧全一样），")
+    print("       且每次不一样的方式都不同。")
     print("     · Polars 的 `sort` 默认 `maintain_order=False`，多列排序实测不稳定。")
     print("     小表上两边看起来都稳 —— 所以这个问题**测不出来**，只能靠设计避免。")
-    print("  4. **后果是 LIMIT 取到不同的行**：实测 6 次 `ORDER BY k LIMIT 5` 跑出多种结果。")
+    print("  4. **后果是 LIMIT 取到不同的行**：实测 6 次 `ORDER BY k LIMIT 5`，")
+    print("     **跑出的结果每次可能不一样**（也有碰巧全一样的时候）。")
     print("     榜单第 10 名会换人、翻页会漏行重行、导出内容每次不一样。")
     print("     两个引擎都不报错。")
     print("  5. 分页同理：OFFSET 落在并列档内部时，两边取到的不是同一批行。")

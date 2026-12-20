@@ -1,7 +1,7 @@
 """MERGE INTO：一条语句里的「改、插、删」，和 Polars 侧的手工复刻。
 
 DuckDB 有 ``MERGE INTO``（一条语句干三件事：更新匹配的行、插入没匹配上的行、
-删掉源里已经没有的目标行）；Polars 2.1 **没有** MERGE —— 它的
+删掉源里已经没有的目标行）；Polars 2.2 **没有** MERGE —— 它的
 ``DataFrame.update`` 只能干「更新匹配的行」这一件，剩下两件得自己拼。
 
 这个 demo 分两层：
@@ -330,7 +330,7 @@ def scenario_returning(con: duckdb.DuckDBPyConnection) -> None:
     print()
 
 
-def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
+def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> tuple[int, int, int]:
     section("第 5 节 · 重复键：两个引擎，两种错法")
 
     print("  源表里有**两行同一个键**，目标表里也有这个键 —— 该怎么办？")
@@ -434,6 +434,7 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
     lasts = sum(1 for p in positions if p == "最后一行")
     print(f"        → {len(positions)} 种写法里，{firsts} 次取了源里的第一行，")
     print(f"          {lasts} 次取了最后一行 —— **没有可依赖的规则**。")
+    dup_counts = (len(positions), firsts, lasts)
     print("        同一张表反复跑是稳的，但你怎么把源写进去，它就怎么算。")
     print()
     print("      → 所以 2.0.1 之后，「源必须唯一」这条规矩得**你自己保证**：")
@@ -503,6 +504,8 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
         print("      → 所以「源必须唯一」这条规矩，**DuckDB 现在只能靠约束兜底**，")
         print("        不是靠 MERGE 自己查。目标表没有主键的话，两行照样插进去。")
     print()
+
+    return dup_counts
 
 
 def scenario_null_keys(con: duckdb.DuckDBPyConnection) -> None:
@@ -757,7 +760,7 @@ def main() -> None:
         scenario_delete(con)
         scenario_conditional(con)
         scenario_returning(con)
-        scenario_duplicate_keys(con)
+        dup_counts = scenario_duplicate_keys(con)
         scenario_null_keys(con)
         scenario_insert_columns(con)
         scenario_atomicity(con)
@@ -780,8 +783,8 @@ def main() -> None:
     print("  3. **对不齐的部分 ①：重复键。**")
     print("     DuckDB 2.0.1 在**更新**分支上**不再报错**了（2.0.0 会报")
     print("     「一个目标行不能被影响两次」）—— 源里的重复行只有一行生效，")
-    print("     哪一行生效**没有可依赖的规则**（实测 6 种源表写法：")
-    print("     生效行落在第一行 2 次、最后一行 4 次）。")
+    print(f"     哪一行生效**没有可依赖的规则**（实测 {dup_counts[0]} 种源表写法：")
+    print(f"     生效行落在第一行 {dup_counts[1]} 次、最后一行 {dup_counts[2]} 次）。")
     print("     Polars 静默把目标行复制成两行。")
     print("     插入分支上两个引擎都插两行、都不报错 —— 靠主键约束兜底。")
     print()

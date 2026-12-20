@@ -429,11 +429,16 @@ def scenario_cost(con: duckdb.DuckDBPyConnection, pq: Path, rows: int, repeat: i
 
     duck_meds: list[float] = []
     pol_meds: list[float] = []
+    duck_shown: list[str] = []
+    pol_shown: list[str] = []
     for name, _api, duck_fn, pol_fn in channels:
         d_med, d_min, p_med, p_min = _bench_pair(duck_fn, pol_fn, repeat)
         duck_meds.append(d_med)
         pol_meds.append(p_med)
-        ratio = p_med / d_med if d_med else float("inf")
+        duck_shown.append(f"{d_med:.1f}")
+        pol_shown.append(f"{p_med:.1f}")
+        # 比值用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+        ratio = float(pol_shown[-1]) / float(duck_shown[-1]) if d_med else float("inf")
         print("  " + common.pad(name, 16))
         print(
             "  "
@@ -494,23 +499,20 @@ def scenario_cost(con: duckdb.DuckDBPyConnection, pq: Path, rows: int, repeat: i
     print()
     print("  → 时间上：**通道之间的差距（两边都一样）是量级上的**，")
     print("    跨引擎的差距反而是零头 ——")
-    print(f"    · **Arrow 最快**（DuckDB {duck_meds[0]:.1f} ms / Polars {pol_meds[0]:.1f} ms，")
-    print(f"      Polars 是 DuckDB 的 {pol_meds[0] / duck_meds[0]:.2f}×）——")
+    print(f"    · **Arrow 最快**（DuckDB {duck_shown[0]} ms / Polars {pol_shown[0]} ms，")
+    print(f"      Polars 是 DuckDB 的 {float(pol_shown[0]) / float(duck_shown[0]):.2f}×）——")
     print("      不生成一个 Python 对象，只搬字节；")
-    print(
-        f"    · **Python 元组次之**（DuckDB {duck_meds[2]:.1f} ms / Polars {pol_meds[2]:.1f} ms）；"
-    )
-    print(
-        f"    · **Python 字典最慢**（DuckDB {duck_meds[3]:.1f} ms / Polars {pol_meds[3]:.1f} ms）。"
-    )
+    print(f"    · **Python 元组次之**（DuckDB {duck_shown[2]} ms / Polars {pol_shown[2]} ms）；")
+    print(f"    · **Python 字典最慢**（DuckDB {duck_shown[3]} ms / Polars {pol_shown[3]} ms）。")
     print("    · 两个引擎内部都是 **dict 比 tuple 贵**：")
     print(
-        f"      DuckDB {duck_meds[3] / duck_meds[2]:.1f}×、Polars {pol_meds[3] / pol_meds[2]:.1f}×"
+        f"      DuckDB {float(duck_shown[3]) / float(duck_shown[2]):.1f}×、"
+        f"Polars {float(pol_shown[3]) / float(pol_shown[2]):.1f}×"
     )
     print("      —— dict 每个键都要一个 PyObject 外加哈希表，tuple 是连续的一块。")
     print(f"    · Arrow 通道 DuckDB 比 Polars {'快' if duck_meds[0] < pol_meds[0] else '慢'}")
-    gap = abs(pol_meds[0] - duck_meds[0])
-    print(f"      （{duck_meds[0]:.1f} vs {pol_meds[0]:.1f} ms），差 {gap:.1f} ms ——")
+    gap = abs(float(pol_shown[0]) - float(duck_shown[0]))
+    print(f"      （{duck_shown[0]} vs {pol_shown[0]} ms），差 {gap:.1f} ms ——")
     print("      DuckDB 得先从自己的列存格式转成 Arrow，Polars 本来就活在 Arrow 里。")
     print()
     print("  > 口径：同一个 parquet 文件，两边都从零读起（Polars 每次 `read_parquet`）；")

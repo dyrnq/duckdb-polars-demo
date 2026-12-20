@@ -3,10 +3,12 @@ r"""正则与字符串：两个引擎的正则引擎一样，但周边语义差�
 * 两边的正则都是 RE2 风格（没有回溯、线性时间），**不支持前后瞻**（`a(?=b)`）、
   **不支持反向引用**（`(a)\1`）—— 写了就报错，这点反而是一致的。
 * `regexp_extract` 的分组编号两边一致，但「匹配不上」时的返回值不一样。
-* 「整串匹配」和「子串匹配」的工具函数位置不同：Polars 2.1 **没有** `str.fullmatch`。
+* 「整串匹配」和「子串匹配」的工具函数位置不同：Polars **没有** `str.fullmatch`。
 * `str.replace` 只换第一个、`str.split` 默认按字面量切 —— 默认值不一样，踩坑很容易。
 * DuckDB **没有**正则版的位置查找函数（`strpos` 只认字面量）。
 * 中文场景：按字节还是按字符、LIKE 的 `_` 只占一个字符还是多字节。
+* Polars 2.2 的 `str.find` 改成**字符**偏移了（2.1 是字节偏移）—— 口径跟 DuckDB 对齐了
+  （都是字符，只差 1 起 / 0 起这个基准）；从 2.1 升上来的人必须重查这个值。
 
 用法：
     uv run python src/regex_demo.py
@@ -205,7 +207,8 @@ def scenario_fullmatch(con: duckdb.DuckDBPyConnection) -> None:
     print("  用 regexp_matches（部分匹配）或 regexp_full_match（整串匹配）。")
     print("Polars 这边 str.contains 默认也是部分匹配，另有 str.starts_with / ends_with。")
 
-    print(f"\nPolars 2.1 有 str.fullmatch 吗：{hasattr(pl.Series(['x']).str, 'fullmatch')}")
+    has_fullmatch = hasattr(pl.Series(["x"]).str, "fullmatch")
+    print(f"\nPolars {pl.__version__} 有 str.fullmatch 吗：{has_fullmatch}")
     print("  → 没有。Polars 侧要整串匹配只能自己加 ^ 和 $（Rust 正则里 ^ $ 锚定整串，")
     print("    且不像 Python 那样允许 $ 匹配末尾换行之前）。")
 
@@ -302,10 +305,10 @@ def scenario_split_find(con: duckdb.DuckDBPyConnection) -> None:
         "   （字面量找 '[0-9]{4}'，找不到）"
     )
     print(f"  DuckDB 正则版位置函数 regexp_instr        -> {duck_instr}")
-    print(f"  Polars  str.find('[0-9]{{4}}')             -> {pol_find}   （字节偏移，0 起数）")
+    print(f"  Polars  str.find('[0-9]{{4}}')             -> {pol_find}   （字符偏移，0 起数）")
     print("\n→ DuckDB 没有正则版的位置查找：strpos 只认字面量，regexp_instr 不存在。")
-    print("  Polars 的 str.find 走正则，返回的是**字节偏移**（0 起数），不是字符位置。")
-    print("  差一个 1（1 起 vs 0 起），中文场景还差一个字节/字符。")
+    print("  Polars 的 str.find 走正则，返回的是**字符偏移**（0 起数）。")
+    print("  跟 DuckDB 的 strpos 只差一个基准（1 起 vs 0 起）—— 口径是同一个：字符。")
 
     print("\n匹配次数：")
     duck_cnt = q1(con, "SELECT len(regexp_extract_all('a1b2c3', '[0-9]'))")
@@ -418,10 +421,14 @@ def scenario_unicode(con: duckdb.DuckDBPyConnection) -> None:
 
     print("\n位置口径不一样（这条最容易错）：")
     duck_pos = q1(con, "SELECT strpos('订单1', '1')")
-    pol_pos = pl.Series(["订单1"]).str.find("1").to_list()[0]
+    probe = "订单1"
+    pol_pos = pl.Series([probe]).str.find("1").to_list()[0]
     print(f"  DuckDB strpos('订单1','1') -> {duck_pos}   （第几个**字符**，1 起数）")
-    print(f"  Polars  str.find('1')      -> {pol_pos}   （第几个**字节**，0 起数）")
-    print("  → 同一段文本，DuckDB 给字符序号，Polars 给字节偏移；差的不只是 1。")
+    print(f"  Polars  str.find('1')      -> {pol_pos}   （第几个**字符**，0 起数）")
+    byte_pos = probe.encode("utf-8").find(b"1")
+    print(f"  对照：同一段文本的字节偏移 = {byte_pos}、字符偏移 = {probe.find('1')}")
+    print("  → Polars 给的是**字符**偏移（Polars 2.1 之前给的是字节偏移），")
+    print("    跟 DuckDB 的 strpos 只差 1 起 / 0 起这个基准。")
 
     print("\n切片两边倒是都按字符：")
     cn = "订单😀"
@@ -487,6 +494,9 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_med = statistics.median(duck_times)
     polars_med = statistics.median(polars_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_ms = f"{duck_med * 1000:.1f}"
+    polars_ms = f"{polars_med * 1000:.1f}"
 
     print(
         "\n"
@@ -497,16 +507,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
     print("-" * 44)
     print(
         common.pad("DuckDB", 12)
-        + common.pad_left(f"{duck_med * 1000:.1f}", 16)
+        + common.pad_left(duck_ms, 16)
         + common.pad_left(f"{min(duck_times) * 1000:.1f}", 16)
     )
     print(
         common.pad("Polars", 12)
-        + common.pad_left(f"{polars_med * 1000:.1f}", 16)
+        + common.pad_left(polars_ms, 16)
         + common.pad_left(f"{min(polars_times) * 1000:.1f}", 16)
     )
     if polars_med > 0:
-        print(f"\nDuckDB / Polars = {duck_med / polars_med:.2f}×（中位数口径）")
+        print(f"\nDuckDB / Polars = {float(duck_ms) / float(polars_ms):.2f}×（中位数口径）")
 
     print("\n口径：输入已物化，计时的只有「正则提取 + 结果物化」。")
 

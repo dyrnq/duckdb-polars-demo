@@ -14,7 +14,7 @@
 2. **工具箱对账** —— DuckDB 只有 NFC，Polars 有 NFC/NFD/NFKC/NFKD；
    DuckDB 的 `strip_accents` 不等于 NFKD + 去组合标记。
 3. **「一个字」是几个** —— grapheme cluster：DuckDB 2.0 有
-   `length_grapheme` / `substring_grapheme`，Polars 2.1 **一个都没有**。
+   `length_grapheme` / `substring_grapheme`，Polars 2.2 **一个都没有**。
 
 跟 collation_demo.py 的关系：那个 demo 讲的是**排序**（collation、ICU、
 lower()）；这个 demo 讲的是**同一个字符串在字节层面是不是同一个东西**
@@ -316,7 +316,7 @@ def scenario_toolbox(con: duckdb.DuckDBPyConnection) -> None:
     print()
     pol_methods = [m for m in dir(pl.DataFrame({"s": ["a"]})["s"].str) if not m.startswith("_")]
     pol_has = [m for m in pol_methods if "grapheme" in m]
-    print(f"    Polars 2.1 的 str 命名空间一共 {len(pol_methods)} 个方法，")
+    print(f"    Polars {pl.__version__} 的 str 命名空间一共 {len(pol_methods)} 个方法，")
     detail = pol_has if pol_has else "（一个都没有）"
     print(f"    里面带 'grapheme' 的有 {len(pol_has)} 个：{detail}")
     print()
@@ -565,7 +565,7 @@ def scenario_grapheme(con: duckdb.DuckDBPyConnection) -> None:
     print("  → DuckDB 的 `length_grapheme` 数的是**用户看到的字**：")
     print("    家庭 emoji = 1、国旗 = 1、肤色修饰 = 1、天城文合体字 = 1。")
     print()
-    print("  → **Polars 2.1 没有任何 grapheme 函数**（第 3 节实测过）：")
+    print(f"  → **Polars {pl.__version__} 没有任何 grapheme 函数**（第 3 节实测过）：")
     print("    它只有 `len_chars`（码点数）和 `len_bytes`（字节数），")
     print("    上面那一列 Polars 的数字全是码点数 —— 家庭 emoji 算 7 个。")
     print()
@@ -834,7 +834,7 @@ def summary() -> None:
     print()
     print("  5. **grapheme 是 DuckDB 独有的能力**：`length_grapheme` /")
     print("     `substring_grapheme` / `left_grapheme` / `right_grapheme` 都有，")
-    print("     Polars 2.1 一个都没有 —— 「取前 N 个字」在 Polars 侧做不到。")
+    print(f"     Polars {pl.__version__} 一个都没有 —— 「取前 N 个字」在 Polars 侧做不到。")
     print()
     print("  6. **大小写映射会改长度**：upper('ß') 在 DuckDB 侧是 'ẞ'（1 字符），")
     print("     在 Polars 侧是 'SS'（2 字符）。拿 upper(x) 当去重键，两边结果不同。")

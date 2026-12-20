@@ -17,11 +17,12 @@
 
 结论跟直觉不一样，值得看两遍：
   · DuckDB 的 arrow UDF 是批式接口，但**函数体怎么写决定成败** ——
-    同样一批数据，numpy 函数体比 pyarrow.compute 函数体快 4~8 倍
+    同样一批数据，numpy 函数体比 pyarrow.compute 函数体快 6~11 倍
   · 轻量规则下，用 pyarrow.compute 写的 arrow UDF 甚至比逐行 UDF 还慢
   · Polars 的 map_batches 天生按批给数据，真正的坑是「批内又退回逐行 Python」
-  · 两个引擎的**原生表达式**选对分支的结果一样，但 DuckDB 只算命中的那个分支，
-    Polars 每个分支都算一遍 —— 规则越复杂、分支越贵，差距越大
+  · 两个引擎的**原生表达式**选对分支的结果一样，也都只算命中的那个分支
+    （这一条是探针实测出来的，不是从耗时倍数推的）——
+    差的是每个分支的固定代价，不是「算了几遍」
 
 为了只量「算这条规则」的代价（而不是扫描 Parquet 的代价），
 输入会先物化好，再分别计时。
@@ -307,8 +308,9 @@ def polars_map_batch(df: pl.DataFrame, rule: dict) -> pl.DataFrame:
 # ---------------------------------------------------------------- 分支求值探针
 
 # 四个分支，每个分支里都塞一次 power()。
-# 如果引擎只算命中的那个分支 → 四分支 ≈ 单分支；
-# 如果四个分支全算一遍 → 四分支 ≈ 4 × 单分支。
+# 这个倍数**判不出「算了几遍」** —— 固定开销会把倍数往 1 拉，
+# 而且它还随数据分布变（哪个分支命中的行多，代价就不一样）。
+# 所以「算没算」这件事另有探针（branch_body_probe），别拿倍数推。
 
 BRANCH_SQL_ONE = "SELECT power(unit_price, 0.99::DOUBLE) AS v FROM src"
 
@@ -354,6 +356,99 @@ def bench(fn, repeat: int = 5) -> tuple[Any, float]:
     return out, statistics.median(timings)
 
 
+def branch_body_probe(con: duckdb.DuckDBPyConnection) -> None:
+    """分支体到底算没算 —— 把布尔性质变成「报不报错」。
+
+    分支体是 cast(s AS INTEGER)，而 s 里有一半是 'abc'（转整数必报错）：
+      · 一个分支的条件**一行都不命中** → 引擎压根不该算它 → 不报错
+      · 条件命中那几行                 → 引擎确实算了它 → 报错
+      · 会报错的值只放在**不命中的行**上 → 只给命中的行算 → 不报错
+
+    最后一条是关键：它把「逐行短路」和「整列先算后遮罩」分开了。
+    """
+    print("  探针：分支体到底算没算")
+    print()
+    print("    分支体 = cast(s AS INTEGER)，而 s 里有一半是 'abc'（转整数必报错）。")
+    print("    三组对照，报不报错就是答案：")
+    print()
+
+    n = 10
+    half = n // 2
+    df = pl.DataFrame({"i": list(range(n)), "s": ["1"] * half + ["abc"] * (n - half)})
+    cast_body = pl.col("s").cast(pl.Int64, strict=True)
+
+    con.execute(
+        f"CREATE OR REPLACE TABLE probe_t AS SELECT i, "
+        f"CASE WHEN i < {half} THEN '1' ELSE 'abc' END AS s FROM range({n}) tbl(i)"
+    )
+
+    cases = [
+        ("条件一行都不命中", "i < 0", pl.col("i") < 0, False),
+        ("条件命中那几行", f"i >= {half}", pl.col("i") >= half, True),
+        ("会报错的值在不命中的行上", f"i < {half}", pl.col("i") < half, False),
+    ]
+
+    for tag, sql_cond, pl_cond, want_error in cases:
+        pol_error = False
+        try:
+            df.select(pl.when(pl_cond).then(cast_body).otherwise(pl.lit(-1)))
+        except Exception:
+            pol_error = True
+        duck_error = False
+        try:
+            con.execute(
+                f"SELECT CASE WHEN {sql_cond} THEN CAST(s AS INTEGER) ELSE -1 END FROM probe_t"
+            ).fetchall()
+        except Exception:
+            duck_error = True
+
+        def mark(err: bool, want: bool = want_error) -> str:
+            return "✅" if err == want else "❌"
+
+        def detail(err: bool) -> str:
+            return "报错了 → 这个分支体被算了" if err else "没报错 → 这个分支体没被算"
+
+        print(f"      {mark(pol_error)} {common.pad(tag, 26)} Polars {detail(pol_error)}")
+        print(f"      {mark(duck_error)} {common.pad('', 26)} DuckDB {detail(duck_error)}")
+    print()
+
+    # 逐行表达式会短路，但不是逐行的表达式（累计）就另一回事了
+    xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    cum_df = pl.DataFrame({"x": xs})
+    got = (
+        cum_df.select(
+            pl.when(pl.col("x") % 2 == 1).then(pl.col("x").cum_sum()).otherwise(pl.lit(-1.0))
+        )
+        .to_series()
+        .to_list()
+    )
+    full = [1.0, 3.0, 6.0, 10.0, 15.0, 21.0]  # 整列的 cum_sum
+    picked = [got[0], got[2], got[4]]  # x = 1, 3, 5 这三行
+    is_full = picked == [full[0], full[2], full[4]]
+    print("    但分支体**不是逐行的**时候（这里是 cum_sum），又是另一回事：")
+    print(f"      选中行的值 = {picked}")
+    print(f"      整列 cum_sum 的值 = {[full[0], full[2], full[4]]}")
+    print("      命中行自己 cum_sum 的值 = [1.0, 4.0, 9.0]")
+    print(
+        "      → "
+        + (
+            "整列算完再按条件遮罩（选中行拿到的是整列口径的值）"
+            if is_full
+            else "只对命中行算（选中行拿到的是命中行自己的值）"
+        )
+    )
+    print("      累计/窗口这类表达式本来就得看整列，跟 CASE 怎么选分支无关。")
+    print()
+
+    print("  → 结论：**两个引擎都是逐行短路** ——")
+    print("    · 一个分支的条件一行都不命中，**整个分支都不算**；")
+    print("    · 命中的行只算自己那条分支，别的行的值不参与。")
+    print("    （polars 2.1.0 和 2.2.0 在这一点上实测一致。）")
+    print("    所以四分支比单分支贵的那点，差的是**每个分支的固定代价**")
+    print("    （多一次条件判断、多一次拼装），不是「算了几遍」的差别。")
+    print()
+
+
 def scenario_branch(con: duckdb.DuckDBPyConnection, polars_df: pl.DataFrame) -> None:
     section("第 3 部分 · 原生表达式：四个分支，引擎到底算几遍？")
     print("  构造一条规则：每个分支里都塞一次 power() —— 分支里的活越重，越容易看出差别。")
@@ -366,15 +461,21 @@ def scenario_branch(con: duckdb.DuckDBPyConnection, polars_df: pl.DataFrame) -> 
 
     print(f"  {'引擎':<9}{'写法':<42}{'耗时(ms)':>10}")
     print("  " + "-" * 64)
-    for engine, desc, value in [
-        ("DuckDB", "单分支 power(unit_price, 0.99)", t_duck_one * 1000),
-        ("DuckDB", "四分支 CASE WHEN（每分支一次 power）", t_duck_four * 1000),
-        ("DuckDB", "四分支 ÷ 单分支", f"{t_duck_four / t_duck_one:.1f}×"),
-        ("Polars", "单分支 unit_price.pow(0.99)", t_pol_one * 1000),
-        ("Polars", "四分支 when/then（每分支一次 power）", t_pol_four * 1000),
-        ("Polars", "四分支 ÷ 单分支", f"{t_pol_four / t_pol_one:.1f}×"),
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_one_s = f"{t_duck_one * 1000:.1f}"
+    duck_four_s = f"{t_duck_four * 1000:.1f}"
+    pol_one_s = f"{t_pol_one * 1000:.1f}"
+    pol_four_s = f"{t_pol_four * 1000:.1f}"
+    duck_ratio_s = f"{float(duck_four_s) / float(duck_one_s):.1f}×"
+    pol_ratio_s = f"{float(pol_four_s) / float(pol_one_s):.1f}×"
+    for engine, desc, shown in [
+        ("DuckDB", "单分支 power(unit_price, 0.99)", duck_one_s),
+        ("DuckDB", "四分支 CASE WHEN（每分支一次 power）", duck_four_s),
+        ("DuckDB", "四分支 ÷ 单分支", duck_ratio_s),
+        ("Polars", "单分支 unit_price.pow(0.99)", pol_one_s),
+        ("Polars", "四分支 when/then（每分支一次 power）", pol_four_s),
+        ("Polars", "四分支 ÷ 单分支", pol_ratio_s),
     ]:
-        shown = f"{value:.1f}" if isinstance(value, float) else value
         print(f"  {common.pad(engine, 9)}{common.pad(desc, 42)}{shown:>10}")
     print()
 
@@ -393,20 +494,14 @@ def scenario_branch(con: duckdb.DuckDBPyConnection, polars_df: pl.DataFrame) -> 
     print(f"      DuckDB {duck_err:.2e}   Polars {pol_err:.2e}")
     print()
 
-    duck_ratio = t_duck_four / t_duck_one
-    pol_ratio = t_pol_four / t_pol_one
     print("  读数：")
-    print(
-        f"    DuckDB 四分支比单分支贵 {duck_ratio:.1f}× —— "
-        "四个分支的重活**没有全算一遍**（真按四遍算，比例应该 ≥ 4×）。"
-    )
-    print(
-        f"    Polars 四分支比单分支贵 {pol_ratio:.1f}× —— "
-        "四个分支的重活**全算了一遍**，最后才挑对的那条。"
-    )
-    print("    也就是说：两个引擎**选哪条分支**的结果完全一样，")
-    print("    差的是**算几遍** —— 这也是原生 SQL 在计算密集规则上反超 Polars 原生表达式的原因。")
+    print(f"    DuckDB 四分支比单分支贵 {duck_ratio_s}，Polars 四分支比单分支贵 {pol_ratio_s}。")
+    print("    光看这个倍数**判不出「算了几遍」** —— 固定开销会把倍数往 1 拉，")
+    print("    而且这个数还会随数据分布变（哪个分支命中的行多，代价就不一样）。")
+    print("    所以下面直接问引擎：分支体到底算没算。")
     print()
+
+    branch_body_probe(con)
 
 
 # ---------------------------------------------------------------- 主流程
@@ -572,8 +667,8 @@ def main() -> None:
         f"快 {light['pol_row'] / light['pol_batch']:.0f}×"
     )
     print()
-    print("  4) 原生表达式：两个引擎**选对分支的结果**一样，但**算的遍数**不一样 ——")
-    print("     DuckDB 的 CASE WHEN 只算命中的那个分支，Polars 的 when/then 每个分支都算一遍。")
+    print("  4) 原生表达式：两个引擎**选对分支的结果**一样，**也都只算命中的那个分支**")
+    print("     （探针实测，见第 3 部分）—— 差别在每个分支的固定代价上，Polars 略贵。")
     print("     这就是计算密集规则上 DuckDB 原生 SQL 反超 Polars 原生表达式的原因；")
     print("     轻量规则上分支少、每支的活也少，Polars 还是更快。")
     print()

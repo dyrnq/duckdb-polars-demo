@@ -7,7 +7,7 @@
   随机函数有 `random()`（**没有 `rand()`**）。
 * Polars：`df.sample(fraction=0.1, seed=42)` 是**逐行独立抽样**，
   小表上不会出 0 行，而且**每次都精确命中**目标行数（按 floor 取整）。
-  Polars 2.1 **没有随机函数**（`pl.random()` / `pl.rand()` 都不存在），
+  Polars 2.2 **没有随机函数**（`pl.random()` / `pl.rand()` 都不存在），
   随机数得退回 numpy。
 
 这个场景要回答：想要「可复现的随机」，两边分别该怎么写。
@@ -494,7 +494,7 @@ def scenario_reproducible(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_random_fn(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 6 · 随机函数：Polars 2.1 里一个都没有")
+    section(f"场景 6 · 随机函数：Polars {pl.__version__} 里一个都没有")
 
     print("  DuckDB 侧：")
     print(f"    ✅ SELECT random() -> {con.sql('SELECT random()').fetchall()[0][0]:.6f}")
@@ -511,7 +511,7 @@ def scenario_random_fn(con: duckdb.DuckDBPyConnection) -> None:
         top_mark = "✅" if has_top else "❌"
         ser_mark = "✅" if has_series else "❌"
         print(f"    {top_mark} pl.{name}()    {ser_mark} Series.{name}()")
-    print("    → Polars 2.1 的表达式层**没有随机数函数**，Series 层也没有。")
+    print(f"    → Polars {pl.__version__} 的表达式层**没有随机数函数**，Series 层也没有。")
     print("      想生成随机数，只能退回 numpy：")
 
     n = 200_000
@@ -564,7 +564,7 @@ def scenario_random_fn(con: duckdb.DuckDBPyConnection) -> None:
     print("  · DuckDB 把随机数做成了**一等公民**：SQL 表达式 `random()`，")
     print("    能塞进 `ORDER BY random()`、`CASE WHEN random() < 0.1` 这种写法里。")
     print("    整个查询都在引擎内部，随机数不出库。")
-    print("  · Polars 2.1 **没有随机数表达式** —— 想在 DataFrame 里造一列随机数，")
+    print(f"  · Polars {pl.__version__} **没有随机数表达式** —— 想在 DataFrame 里造一列随机数，")
     print("    唯一的路是 numpy 先生成，再灌进 Polars：")
     print("      pl.DataFrame({'x': np.random.default_rng(42).random(1000)})")
     print("  · 所以 Polars 侧做不到「一行 SQL 里的随机条件」这种写法。")

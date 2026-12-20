@@ -559,7 +559,7 @@ def scenario_polars_streaming(src: Path) -> None:
 
     lf = polars_lf(src)
 
-    print("  Polars 2.1 里 collect 的参数写法：")
+    print(f"  Polars {pl.__version__} 里 collect 的参数写法：")
     try:
         lf.collect(streaming=True)
     except Exception as exc:
@@ -593,7 +593,7 @@ def scenario_polars_streaming(src: Path) -> None:
     print("      内存不够就往 temp_directory 溢写。）")
 
     print("\n→ 两条要记住的：")
-    print('  · Polars 2.1 的流式写法是 `collect(engine="streaming")`；')
+    print(f'  · Polars {pl.__version__} 的流式写法是 `collect(engine="streaming")`；')
     print("    `streaming=True` 在 2.0 就被删了，迁过来的老代码会直接报 ArgumentRemovedError。")
     print("  · 流式引擎是 Polars **唯一**的省内存手段 —— 但它**不是上限**：")
     print("    它让峰值更低，可它没有「不许超过 X MB」这个开关。")
@@ -688,7 +688,7 @@ def scenario_who_controls_memory(src: Path, spill: Path, limit_mb: int) -> None:
     # ---- 旋钮对照（下面的「有没有」是实测枚举出来的，不是查文档）
     mem_knobs = [n for n in dir(pl.Config) if "mem" in n.lower()]
     mem_excs = [n for n in dir(pl.exceptions) if "memory" in n.lower()]
-    print("\n  实测枚举（Polars 2.1）：")
+    print(f"\n  实测枚举（Polars {pl.__version__}）：")
     print(f"    pl.Config 里名字带 'mem' 的设置项     -> {mem_knobs}")
     print(f"    pl.exceptions 里名字带 'memory' 的异常 -> {mem_excs}")
     print("    → 一个都没有。Polars 的内存是 Python 和 Rust 运行时直接向系统要的，")

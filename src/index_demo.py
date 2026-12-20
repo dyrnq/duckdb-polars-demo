@@ -466,7 +466,7 @@ def scenario_polars_lookup(shuf_path, n_rows: int, key: int, rounds: int, repeat
 
     key_df = pl.DataFrame({"customer_id": keys})
     key_df_1000 = pl.DataFrame({"customer_id": keys_1000})
-    # is_in 的参数用 `pl.Series(...).implode()`：Polars 2.1 里传一个同 dtype 的
+    # is_in 的参数用 `pl.Series(...).implode()`：Polars 2.2 里传一个同 dtype 的
     # Series 会告警（"collection of the same datatype is ambiguous"），
     # 官方给的出路就是 implode。下面的表格里三种写法都跑一遍，验证结果一致。
     keys_series = pl.Series("customer_id", keys).implode()
@@ -501,7 +501,7 @@ def scenario_polars_lookup(shuf_path, n_rows: int, key: int, rounds: int, repeat
         )
     _table(headers, rows, [36, 14, 12, 12])
 
-    # 顺手验一下 Polars 2.1 的 is_in 废弃警告（不是凭记忆写，是当场跑出来的）
+    # 顺手验一下 Polars 2.2 的 is_in 废弃警告（不是凭记忆写，是当场跑出来的）
     import warnings
 
     def _is_in_forms():
@@ -518,7 +518,8 @@ def scenario_polars_lookup(shuf_path, n_rows: int, key: int, rounds: int, repeat
         ]
 
     print()
-    print("  顺带一个 Polars 2.1 的坑：`is_in` 传什么参数，三种写法结果一样但告警不同：")
+    print(f"  顺带一个 Polars {pl.__version__} 的坑：`is_in` 传什么参数，")
+    print("  三种写法结果一样但告警不同：")
     for form_label, form_fn in _is_in_forms():
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

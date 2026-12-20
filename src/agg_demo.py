@@ -302,7 +302,13 @@ def scenario_coverage(con: duckdb.DuckDBPyConnection) -> None:
     )
     print(f"    Polars entropy([1,2,3]) = {pol_ent:.6f}   —— 对不上")
     print(f"    Polars entropy([1,1,1,1]) = {const_ent:.6f}   —— 常数列的香农熵应该是 0")
-    print(f"    Polars entropy([0,0,1]) = {zero_ent}   —— 含 0.0 时直接出 NaN")
+    if zero_ent != zero_ent:  # NaN
+        zero_note = "含 0.0 时直接出 NaN"
+    elif zero_ent == 0:
+        zero_note = "含 0.0 时给的是 -0.0（Polars 2.1 给的是 NaN，这一处 2.2 改过）"
+    else:
+        zero_note = f"含 0.0 时给的是 {zero_ent}"
+    print(f"    Polars entropy([0,0,1]) = {zero_ent}   —— {zero_note}")
     print(f"    Polars entropy([7,8,9]) = {other_ent:.6f}   —— 同样的频次分布，换一组数值结果就变")
     print("    → Polars 的 entropy 算的不是「值频次分布的熵」（它随数值本身变），")
     print("      看着像是按哈希值算的。DuckDB 的是标准的以 2 为底的香农熵。")
@@ -447,13 +453,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_med = statistics.median(duck_times)
     polars_med = statistics.median(polars_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_ms = f"{duck_med * 1000:.1f}"
+    polars_ms = f"{polars_med * 1000:.1f}"
 
     print(f"\n{'引擎':<10}{'中位数 (ms)':>14}{'最快 (ms)':>14}")
     print("-" * 38)
-    print(f"{'DuckDB':<10}{duck_med * 1000:>14.1f}{min(duck_times) * 1000:>14.1f}")
-    print(f"{'Polars':<10}{polars_med * 1000:>14.1f}{min(polars_times) * 1000:>14.1f}")
+    print(f"{'DuckDB':<10}{duck_ms:>14}{min(duck_times) * 1000:>14.1f}")
+    print(f"{'Polars':<10}{polars_ms:>14}{min(polars_times) * 1000:>14.1f}")
     if polars_med > 0:
-        print(f"\nDuckDB / Polars = {duck_med / polars_med:.2f}×（中位数口径）")
+        print(f"\nDuckDB / Polars = {float(duck_ms) / float(polars_ms):.2f}×（中位数口径）")
 
     print("\n口径：输入已物化，计时的只有「分组聚合 + 结果物化」。")
     print("两边做的活是一样的（count/sum/avg/中位数），只有中位数的插值口径按上面调成一致。")

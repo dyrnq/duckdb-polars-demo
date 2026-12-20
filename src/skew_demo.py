@@ -159,9 +159,12 @@ def scenario_group_by(rows: int, n_keys: int, repeat: int) -> None:
 
         duck_ms = _timeit(_group_by_duck(con, "fact"), repeat)
         pol_ms = _timeit(_group_by_polars(df), repeat)
+        # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+        duck_s, pol_s = f"{duck_ms:.1f}", f"{pol_ms:.1f}"
         print(
-            f"  {common.pad(label, 14)}{common.pad(f'{duck_ms:.1f} ms', 14)}"
-            f"{common.pad(f'{pol_ms:.1f} ms', 14)}{common.pad(f'{pol_ms / duck_ms:.2f}×', 16)}"
+            f"  {common.pad(label, 14)}{common.pad(f'{duck_s} ms', 14)}"
+            f"{common.pad(f'{pol_s} ms', 14)}"
+            f"{common.pad(f'{float(pol_s) / float(duck_s):.2f}×', 16)}"
         )
 
         # 顺手把结果留下来，最后逐值对账
@@ -177,11 +180,12 @@ def scenario_group_by(rows: int, n_keys: int, repeat: int) -> None:
 
     uniform = results["均匀"]
     heavy = results["倾斜 40%"]
+    # 倍数同样用**上面表里显示的那个数**算
+    u_d, u_p = f"{uniform[0]:.1f}", f"{uniform[1]:.1f}"
+    h_d, h_p = f"{heavy[0]:.1f}", f"{heavy[1]:.1f}"
     print("  DuckDB 那边几乎没变：")
-    print(
-        f"    均匀 {uniform[0]:.1f} ms → 重倾斜 {heavy[0]:.1f} ms（{heavy[0] / uniform[0]:.2f}×）"
-    )
-    print(f"    Polars：{uniform[1]:.1f} ms → {heavy[1]:.1f} ms（{heavy[1] / uniform[1]:.2f}×）")
+    print(f"    均匀 {u_d} ms → 重倾斜 {h_d} ms（{float(h_d) / float(u_d):.2f}×）")
+    print(f"    Polars：{u_p} ms → {h_p} ms（{float(h_p) / float(u_p):.2f}×）")
     print()
     print("  聚合的代价跟「有多少行」有关，跟「怎么分布」关系不大 ——")
     print("  热 key 的行多，只是让一个组变大了，总工作量没变。")
@@ -266,10 +270,11 @@ def scenario_join(rows: int, n_keys: int, repeat: int) -> None:
         duck_ms = _timeit(_join_duck(con, "fact", "dim"), repeat)
         pol_ms = _timeit(_join_polars(fact, dim), repeat)
 
+        duck_s, pol_s = f"{duck_ms:.1f}", f"{pol_ms:.1f}"
         print(
             f"  {common.pad(label, 26)}{common.pad(f'{out_rows:,}', 14)}"
-            f"{common.pad(f'{duck_ms:.1f} ms', 14)}{common.pad(f'{pol_ms:.1f} ms', 14)}"
-            f"{common.pad(f'{pol_ms / duck_ms:.2f}×', 16)}"
+            f"{common.pad(f'{duck_s} ms', 14)}{common.pad(f'{pol_s} ms', 14)}"
+            f"{common.pad(f'{float(pol_s) / float(duck_s):.2f}×', 16)}"
         )
     print()
 
@@ -310,10 +315,11 @@ def scenario_hot_filter(rows: int, n_keys: int, repeat: int) -> None:
     pol_ms = _timeit(pol_run, repeat)
 
     hot_rows = int((fact["k"] == 0).sum())
+    duck_s, pol_s = f"{duck_ms:.1f}", f"{pol_ms:.1f}"
     print(f"  热 key 占 {hot_rows:,} 行（{hot_rows / rows * 100:.0f}%）")
-    print(f"  DuckDB : {duck_ms:.1f} ms")
-    print(f"  Polars : {pol_ms:.1f} ms")
-    print(f"  相差 {pol_ms / duck_ms:.2f}×")
+    print(f"  DuckDB : {duck_s} ms")
+    print(f"  Polars : {pol_s} ms")
+    print(f"  相差 {float(pol_s) / float(duck_s):.2f}×")
     print()
     print("  这条查询注定要读掉四成的数据 —— 谁都快不到哪去。")
     print("  倾斜真正的问题是**它把别的查询也拖慢了**（整表扫描时热点行挤在少数分区里），")

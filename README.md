@@ -35,7 +35,7 @@
 - DuckDB CLI（可选，用于交互式探索）
 - Linux / macOS
 
-实测环境：Python 3.13.5、DuckDB 2.0.1、Polars 2.1.0、8 核 x86_64 Linux。
+实测环境：Python 3.13.5、DuckDB 2.0.1、Polars 2.2.0、8 核 x86_64 Linux。
 
 两个平台都能跑，但有几处「量机器状态」的代码要换实现 —— `/proc` 是 Linux 独有的：
 
@@ -100,6 +100,7 @@ uv run python src/merge_demo.py        # MERGE INTO vs Polars 的手工复刻：
 uv run python src/temporal_demo.py     # 时间分桶：closed / label / every / period 四个旋钮，三个会静默改数
 uv run python src/unicode_demo.py      # Unicode 文本：规范等价性、规范化工具箱、grapheme cluster
 uv run python src/json_full_demo.py    # JSON 扩展全特性：57 个函数逐个点名，最后自动对账
+uv run python src/polars_sql_demo.py   # Polars 自带的 SQL：2.2 补上的 DML/视图/宏/frame，一条条对账
 ```
 
 一键跑完整流程：
@@ -172,13 +173,14 @@ scripts/bench.sh 1000000 5           # 参数：订单行数、重复次数
 | `config_demo.py` | 调引擎与改配置：表函数与 `CALL`、Polars 自带的 SQL（方言小得多）、连接级 `SET` vs 进程级环境变量 |
 | `materialize_demo.py` | 结果物化方式的代价：Arrow / numpy / 元组 / 字典几条通道，代价差一个数量级，语义还不一样 |
 | `columnar_demo.py` | 列式存储：行组里按列分段、投影下推的代价、按列压缩，以及「列式不是 DuckDB 对 Polars 的差异点」 |
-| `reader_demo.py` | 读 parquet 的四个 reader 对照：口径不对数字能差 40 倍、DuckDB 慢在物化不在读、行组数决定谁能用上并行 |
+| `reader_demo.py` | 读 parquet 的四个 reader 对照：口径不对数字能差 102 倍、DuckDB 慢在物化不在读、行组数决定谁能用上并行 |
 | `arrow_demo.py` | Arrow 的三层版本 + 零拷贝的边界 + 三个框架的脾气：ABI 里没有版本号、共享靠的是布局与所有权回调、零拷贝是列的性质、类型会断也会改、Arrow IPC 文件只有一边能读、polars 吃 DuckDB relation 会静默给错形状 |
 | `prune_probe_demo.py` | 行组裁剪的探针：把「跳没跳过」变成「报没报错」，不靠计数器就测出 Polars 到底剪没剪 |
 | `merge_demo.py` | MERGE INTO：一条语句里的改、插、删，和 Polars 侧的手工复刻逐行对账 |
 | `temporal_demo.py` | 时间分桶：`closed` / `label` / `every` / `period` 四个旋钮，三个会静默改数（多算、丢行、重复计） |
 | `unicode_demo.py` | Unicode 文本：预组合 vs 分解形、去重多一个 join 漏一半、NFC 是唯一公共路径、grapheme 只有 DuckDB 有 |
 | `json_full_demo.py` | JSON 扩展全特性：57 个函数逐个点名（取值 / 探针 / Schema / 拆解 / 构造 / 合并 / 聚合 / 读取器 / 脏数据 / 序列化 / GeoJSON），最后一节自动对账「一个没漏」 |
+| `polars_sql_demo.py` | Polars 自带的 SQL：2.2 补上的 DML / 视图 / 宏 / 查询参数 / COPY / 窗口 frame 偏移 / PIVOT，逐条跟 DuckDB 对账，还缺什么也逐条点名 |
 | `sql.py` | 临时跑一条 SQL（绕开 duckdb CLI 的版本问题） |
 
 其他开关：
@@ -267,7 +269,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 
 `ci_demos.sh` 负责把每个 demo 的规模开关对上（`--rows` / `--repeat` / `--repeats` / `--rounds` / `--files` / `--trades` / `--quotes` / `--keys` —— 每个 demo 叫的名字都不一样），并且**所有 demo 都会跑完**再汇总：这样 CI 挂掉时，artifact 里照样能看到其它 demo 的输出，而不只是第一个失败的那个。
 
-汇总表里的「用时」是**毫秒**：按秒算的话，68 个 demo 里有一大半会被抹成 `0s` —— 分不出「快」和「更快」，也看不出有没有卡住。它量的是从拉起进程到退出的整段墙钟时间，每个 demo 都要先付约 250ms 的固定开销（启动 Python + import polars/duckdb），所以「不到 300ms」的那几个基本上只付了这份开销。
+汇总表里的「用时」是**毫秒**：按秒算的话，69 个 demo 里有一大半会被抹成 `0s` —— 分不出「快」和「更快」，也看不出有没有卡住。它量的是从拉起进程到退出的整段墙钟时间，每个 demo 都要先付约 250ms 的固定开销（启动 Python + import polars/duckdb），所以「不到 300ms」的那几个基本上只付了这份开销。
 
 > **加了新 demo，要把它补进 `scripts/ci_demos.sh` 的清单。** 脚本会检查 `src/` 下有没有「能直接跑却不在清单里」的脚本，有就报错退出 —— 因为这种漏法是**静默**的（CI 照样绿，新 demo 一次都没跑过）。
 
@@ -339,32 +341,46 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 
 ## 基准结果
 
-100 万订单 / 2 万用户，重复 5 次取中位数（本机实测，**仅供参考，硬件差异很大**）：
+100 万订单 / 2 万用户。每个场景**跑 5 轮**，每轮进程内重复 5 次取中位数，
+表里是 **5 轮的中位数**（本机实测，**仅供参考，硬件差异很大**）：
 
 **场景 A：两边都直接扫描同一份 Parquet**
 
 | 查询 | DuckDB(ms) | Polars(ms) | 更快 | 等价 |
 | --- | --- | --- | --- | --- |
-| 区域 × 类目 Top-N | 50.6 | 25.6 | Polars 1.98× | ✅ |
-| 每日收入趋势 | 41.4 | 23.7 | Polars 1.75× | ✅ |
-| 高价值客户 Top 20 | 44.6 | 29.6 | Polars 1.51× | ✅ |
+| 区域 × 类目 Top-N | 50.5 | 23.6 | Polars 2.14× | ✅ |
+| 每日收入趋势 | 43.2 | 23.4 | Polars 1.85× | ✅ |
+| 高价值客户 Top 20 | 44.6 | 31.3 | Polars 1.43× | ✅ |
 
 **场景 B：DuckDB 读物化后的 `demo.duckdb`，Polars 仍读 Parquet**
 
 | 查询 | DuckDB(ms) | Polars(ms) | 更快 | 等价 |
 | --- | --- | --- | --- | --- |
-| 区域 × 类目 Top-N | 9.3 | 25.9 | DuckDB 2.78× | ✅ |
-| 每日收入趋势 | 8.4 | 23.0 | DuckDB 2.74× | ✅ |
-| 高价值客户 Top 20 | 10.1 | 26.9 | DuckDB 2.66× | ✅ |
+| 区域 × 类目 Top-N | 11.0 | 23.8 | DuckDB 2.16× | ✅ |
+| 每日收入趋势 | 7.4 | 23.4 | DuckDB 3.16× | ✅ |
+| 高价值客户 Top 20 | 10.9 | 30.0 | DuckDB 2.75× | ✅ |
 
-**结论**：直接扫 Parquet 时 Polars 更快；但 DuckDB 读自己的存储格式快得多 —— **存储格式带来的差异（2.7~2.8×）大于引擎本身的差异（1.5~2.0×）**。选型时先决定存储格式，再谈用什么引擎。
+**结论**：直接扫 Parquet 时 Polars 更快；但 DuckDB 读自己的存储格式快得多 —— **存储格式带来的差异（2.2~3.2×）大于引擎本身的差异（1.4~2.1×）**。选型时先决定存储格式，再谈用什么引擎。
 
-另外注意：这个量级下两个引擎都在 8~50 ms，单次数字会跟着机器负载浮动 —— 场景 A 和场景 B 是**两次独立运行**，Polars 那两列测的是同一个查询（读同一份 parquet），Top 20 场景 A 那轮是 29.6 ms、场景 B 那轮是 26.9 ms。**单次测量没有意义**，本项目默认重复 5 次取中位数，并保留 `--json` 便于做多轮统计。
+另外注意：这个量级下两个引擎都在 6~50 ms，单次数字会跟着机器负载浮动 —— 场景 A 和场景 B 是**两次独立运行**，Polars 那两列测的是同一个查询（读同一份 parquet），Top 20 场景 A 那轮是 31.3 ms、场景 B 那轮是 30.0 ms。
+
+> **为什么是 5 轮取中位数，而不是一轮**：单轮之间能差出一倍 ——
+> 场景 A 的「区域 × 类目 Top-N」Polars 侧，5 轮里有一轮飘到 32.8 ms，
+> 场景 B 的「每日收入趋势」DuckDB 侧在 6.1~8.4 ms 之间跑。
+> 只报一轮等于报一个随机数。**单次测量没有意义**，
+> 本项目默认进程内重复 5 次取中位数，再跨进程跑 5 轮取中位数，
+> 并保留 `--json` 便于做多轮统计。
 
 ## 语义差异（踩坑记录）
 
 两个引擎默认行为并不一致，这是本项目最有价值的部分。以下每一条都在代码里跑过、对过账，
 要么给出了显式对齐的写法，要么明确标出「没有对齐办法、只能靠约定避开」：
+
+> **第 1~304 条比的是「DuckDB vs Polars」**；
+> **第 305~323 条比的是「Polars 2.1 vs Polars 2.2」** ——
+> 这是**同一个引擎换了版本**之后自己变了的地方，升级前必须重查。
+> 这一段的两版对照是用一个独立的 venv（`polars==2.1.0`）跟本项目的 venv（`2.2.0`）
+> 各跑一遍同一段代码量出来的，报错原文照抄。
 
 | # | 差异 | DuckDB | Polars | 对齐方式 |
 | --- | --- | --- | --- | --- |
@@ -415,7 +431,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 45 | Hive 分区目录 | 传 glob **自动认**分区列 | 传 glob **不认**，得传目录或 `hive_partitioning=True` | 路径写法决定结果里有没有分区列 |
 | 46 | 分区值当字符串过滤 | 隐式转换掉，不报错 | **报类型错** | Polars 用 `pl.lit(date(...))` |
 | 47 | 写分区 | **不把分区列写进文件**（读时从路径补） | **把分区列留在文件里** | 两边目录名都是 hive 写法，能互相读 |
-| 48 | 分支求值（`CASE WHEN` / `when/then`） | **只算命中的那个分支** | **每个分支都算一遍**，最后才挑对的那条 | 结果两边一致，差的是代价；分支越贵越吃亏（Polars 没有开关能关） |
+| 48 | 分支求值（`CASE WHEN` / `when/then`） | **只算命中的那个分支** | **也是只算命中的那个分支**（探针实测，2.1/2.2 一致） | 两边一致；差的是**每个分支的固定代价**，不是「算了几遍」 |
 | 49 | 窗口默认 frame | 不带 frame 默认 **RANGE**（并列行一起进窗口） | `cum_sum()` 是 **ROWS** 口径 | SQL 里显式写 `ROWS BETWEEN …` |
 | 50 | 窗口默认 frame 随排序键个数变 | `ORDER BY x` 是 RANGE；`ORDER BY x, ord` 退化成 **ROWS**（RANGE 配多键直接报错） | 只有 ROWS 口径 | 别依赖默认值，显式写 frame |
 | 51 | frame 家族 | ROWS / RANGE / **GROUPS** | 只有 ROWS 口径的表达式 | RANGE / GROUPS 得自己 group_by + join 拼 |
@@ -432,7 +448,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 62 | 正则不匹配时的表示 | `regexp_extract` 返回**空串** | `str.extract` 返回 **null** | 判空要按各自的写法写 |
 | 63 | 整串匹配 | `regexp_full_match` | **没有** `str.fullmatch` | Polars 侧加 `^` `$` 锚定 |
 | 64 | 正则切分的默认值 | `string_split`（字面量）/ `regexp_split_to_array`（正则）分开 | `str.split` 默认 **literal=True** | Polars 侧显式 `literal=False` |
-| 65 | 正则位置查找 | `strpos` 只认**字面量**，没有 `regexp_instr` | `str.find` 走正则，返回**字节偏移 0 起数** | 位置口径不同（字符 1 起 vs 字节 0 起），别直接相减 |
+| 65 | 正则位置查找 | `strpos` 只认**字面量**，没有 `regexp_instr` | `str.find` 走正则，返回**字符偏移 0 起数**（2.2 改的，2.1 是字节偏移） | 只差 1 起 / 0 起这个基准，但**从 2.1 升上来的代码必须重查** |
 | 66 | LIKE | 有 `LIKE` / `ILIKE` | **没有** LIKE，只能用正则 | Polars 用正则 + `(?i)` 模拟 ILIKE |
 | 67 | 改数据 | `UPDATE`/`DELETE`/`INSERT` **原地**改 | DataFrame **不可变**，每次返回新对象 | Polars 侧自己拼 join / concat |
 | 68 | Polars 的 update | —— | `DataFrame.update` **unstable**，重复键会**复制行** | 别在生产代码里依赖它 |
@@ -537,7 +553,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 167 | `IS [NOT] DISTINCT FROM` | 有 | `eq_missing()` / `ne_missing()` | **完全一致**；用普通 `==` / `!=` 则给 NULL，不是 TRUE/FALSE |
 | 168 | 聚合的 `FILTER (WHERE ...)` | 组**保留**：没有命中行的组，sum 是 **NULL**、count 是 **0** | 先 filter 再 group_by 会**把组弄丢**；agg 内 `.filter()` 保留组，但 sum 给 **0** | 用 agg 内 `.filter()` 或 `when-then`，sum 自己补 `otherwise(None)` |
 | 169 | `ORDER BY ALL` / `NULLS FIRST` | 升序、降序默认都是 **NULLS LAST** | 升序、降序默认都是 **NULLS FIRST**；`sort()` **只有** `nulls_last` 一个开关 | Polars 侧写 `nulls_last=True`；要按列分别设 NULL 位置，只能在 SQL 侧排好 |
-| 170 | 全文本搜索 | 有 `fts` 扩展：倒排索引 + **BM25 打分** + 排序 | **一个相关 API 都没有**（字符串命名空间 47 个方法，0 个相关） | Polars 侧只能 `str.contains` 硬扫，或者自己造倒排表 —— 这条**没有对齐办法**，只能靠约定避开 |
+| 170 | 全文本搜索 | 有 `fts` 扩展：倒排索引 + **BM25 打分** + 排序 | **一个相关 API 都没有**（字符串命名空间 48 个方法，0 个相关） | Polars 侧只能 `str.contains` 硬扫，或者自己造倒排表 —— 这条**没有对齐办法**，只能靠约定避开 |
 | 171 | `str.contains` 的语义 | —— | 默认**大小写敏感**，参数是**正则**不是字面量 | 先 `to_lowercase()`；要字面匹配加 `literal=True`；`contains_any` 反过来是字面匹配且没有 `literal` 参数 |
 | 172 | `TIMESTAMP` 的上界 | int64 **微秒** → **294247-01-10 04:00:54.775806** | `Datetime('us')` 同一个量级 | 「2262-04-11 溢出」说的是 **ns**，不是 `TIMESTAMP`（µs） |
 | 173 | 「2262」属于哪个类型 | `TIMESTAMP_NS` → **2262-04-11 23:47:16.854775806** | `Datetime('ns')` → **2262-04-11 23:47:16.854775**（转 Python 只到微秒） | 差的是一个**单位**，不是「几年」 |
@@ -566,7 +582,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 196 | `log1p` / `erf` / `erfc` | **都没有** | **三个都有** | 这次是 Polars 领先；DuckDB 侧用 `ln(1+x)` 拼 |
 | 197 | 数学函数集合 | 候选 32 个里**有 29 个**（独有 13 个：`ln`/`log2`/`power`/`factorial`/`gamma`/`lgamma`/`asin`/`acos`/`atan`/`atan2`/`even`/`trunc`/`pi`） | 候选 32 个里**有 19 个**（独有 3 个） | 缺的都能用初等函数拼出来，但要自己负责精度 |
 | 198 | NaN 的传播 | `nan > 0` → **True**，`nan = nan` → **True** | 同左 | 两边都**不是** IEEE 语义；NaN 会「混进」结果而不是被滤掉 —— 要挡得显式写 `NOT isnan(x)` / `~is_nan()` |
-| 199 | 字符串相似度 / 编辑距离 | **8 个内置函数**（levenshtein / damerau_levenshtein / editdist3 / hamming / mismatches / jaro_similarity / jaro_winkler_similarity / jaccard） | **一个都没有**（字符串命名空间 47 个方法，0 个相关；整个 Expr API 224 个方法也是 0） | Polars 侧只能手写 UDF —— 实测**慢 16.6×** |
+| 199 | 字符串相似度 / 编辑距离 | **8 个内置函数**（levenshtein / damerau_levenshtein / editdist3 / hamming / mismatches / jaro_similarity / jaro_winkler_similarity / jaccard） | **一个都没有**（字符串命名空间 48 个方法，0 个相关；整个 Expr API 225 个方法也是 0） | Polars 侧只能手写 UDF —— 实测**慢 16.6×** |
 | 200 | 相似度函数的粒度 | **全部按字符算**（8 个函数无一例外）—— **2.0.1 改的**（2.0.0 是按 UTF-8 字节） | —— | 2.0.1 上中文「差一个字」= 1；**升级前后的阈值口径不一样**，详见第 297 条 |
 | 201 | Parquet 元数据内省 | **5 个表函数**（`parquet_schema` / `parquet_file_metadata` / `parquet_metadata` / `parquet_kv_metadata` / `parquet_full_metadata`） | 3 个（`read_parquet_schema` / `read_parquet_metadata` / `collect_schema`） | **行组级**（每个行组的 min/max、压缩、编码）Polars 一个都拿不到 |
 | 202 | `sniff_parquet` | **不存在**（只有 `sniff_csv`） | —— | Parquet 的 schema 在文件头里写死了，不需要「猜」 |
@@ -575,7 +591,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 205 | 只读连接能不能插队 | ❌ **不能**：`read_only=True` 和 `ATTACH (READ_ONLY)` 一样被挡 | 没有锁，随便读 | 只读的前提是**没有别的进程正在写** |
 | 206 | 锁矩阵 | 只有**全只读**才共享；任何一边要写就上独占锁 | 没有锁这一层 | — |
 | 207 | 锁冲突的报错 | 带**持锁进程的 PID + 用户名 + 文档链接** | 没有报错 | 排查线上事故时一眼知道是谁占着 |
-| 208 | 进程被 kill 后 | **WAL 自动回放**：`.wal` 留在盘上（**约 7.5 KB**，实测 7559~7562 字节），下次打开读到 900 行 | 文件是半截的，读都读不出来 | — |
+| 208 | 进程被 kill 后 | **WAL 自动回放**：`.wal` 留在盘上（**约 7.5 KB**，实测 7560 字节），下次打开读到 900 行 | 文件是半截的，读都读不出来 | — |
 | 209 | 正常退出后 | 自动 checkpoint，`.wal` 被并进主文件并删除 | —— | — |
 | 210 | 事务 / 隔离级别 | **MVCC**：没提交的行别的连接看不见（0 行），提交后才可见（11 行） | 没有事务、没有「未提交」 | — |
 | 211 | 同一个文件 ATTACH 两次 | `ResourceInUseException: Unique file handle conflict` | —— | 别名换成什么都一样 |
@@ -611,7 +627,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 241 | Arrow 通道 | **一字不差** | **一字不差** | 默认走 Arrow —— 没有「转换」这一步就没有地方丢精度 |
 | 242 | Arrow 里的字符串类型 | `string`（32 位偏移） | `large_string`（64 位偏移） | 写同一个 Arrow 文件给第三方读，得留意对方认不认 |
 | 243 | pandas 通道报错 | `InvalidInputException`，说清了「该去装 pandas」 | `ModuleNotFoundError`，原因藏在异常链里 | 按异常类型 catch 的代码要改 |
-| 244 | `con.execute(sql).to_arrow_table()` | DuckDB 会警告「多拷一份」；**时间上哪条路快取决于文件的行组数**（1 行组：execute 快 1.40×；8 行组：sql 快 1.29×） | —— | 警告讲的是**内存**不是时间；两边的结果完全一样，别照着警告改代码 |
+| 244 | `con.execute(sql).to_arrow_table()` | DuckDB 会警告「多拷一份」；**时间上哪条路快取决于文件的行组数**（1 行组：execute 快 1.19×；8 行组：sql 快 1.28×） | —— | 警告讲的是**内存**不是时间；两边的结果完全一样，别照着警告改代码 |
 | 245 | `rank()` 的并列口径 | 按**排序键整体**数名次：`ORDER BY x, ord` 里 `(x, ord)` 是一个键，并列打破后**不算并列** | 按**被排名的值**数名次：值相同就并列同名次 | 排序键**只有一列**时两边一致；加了唯一 tiebreaker 就分叉 —— 最常见的做法恰好会踩上 |
 | 246 | 生成列 | `GENERATED ALWAYS AS (...)`，引擎强制：插入不给值、更新自动重算 | ❌ 没有，只能 `with_columns` 自己算 | 不变量由谁负责：DuckDB 引擎保证，Polars 靠自觉（改基列派生列不跟着变，也不报错） |
 | 247 | 生成列存不存 | **不存**，`PRAGMA storage_info` 里连一个 segment 都没有，读时现算 | 存不存由你决定 | 省空间、花 CPU —— 但实测多出来的是**每次查询的固定开销**（零点几毫秒），不是「每行多算一遍」 |
@@ -622,7 +638,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 252 | 表函数（`FROM` 位置） | `FROM range(3)` / `generate_series` / `unnest` / `glob` / `read_csv` / `duckdb_tables()` 等，输入零行直接产出一张表 | 有对应函数（`pl.int_range` / `explode` / `scan_csv`），但**不能出现在 FROM 位置** | DuckDB 的表函数能进 FROM、能被规划器当成一张表；Polars 侧是表达式 |
 | 253 | `CALL` | 有：`CALL range(3)` / `CALL pragma_version()`；不存在时报 **CatalogException**（表函数不存在），不是语法错误 | ❌ 没有 `CALL` 这个语句 | `CALL` 和 `FROM` 是同一个函数的两种位置，走的是同一条 catalog 解析路 |
 | 254 | Polars 的 SQL | —— | `pl.SQLContext` 里 `create table` 是**真建表**；全局 `pl.sql()` **每次都是新上下文**（建完就丢） | 想让表活下来必须自己攥着 `SQLContext`；`pl.sql()` 只当「跑个 SELECT」用 |
-| 255 | SQL 方言 | 完整方言 | 小得多：`insert` 不支持（"statement type is not supported"）、`current_setting` 不支持、`pragma` 不认、`describe select 1` 给的是逻辑计划 | 「Polars 支持 SQL」只在「能跑 SELECT」这个层面成立 |
+| 255 | SQL 方言 | 完整方言 | 小得多，但**2.2 补了一大块**：DML、视图、宏、查询参数、COPY、PIVOT、窗口 frame 偏移都有了；`current_setting` 不支持、`pragma` 不认、`MERGE INTO` / `ALTER TABLE` / 事务 / `RETURNING` / `ON CONFLICT` 都没有 | 「Polars 支持 SQL」在 2.2 之后不再是「只能跑 SELECT」，但**改表那部分是「无约束、无事务」的** |
 | 256 | 配置的作用域 | **连接级**：`SET threads=2` 只影响这个连接（另一个连接还是默认值），`RESET` 能还原 | **进程级**：环境变量，整个进程共享 | 一个进程要跑多套配置 → DuckDB 开两个连接，Polars 只能起两个进程 |
 | 257 | 配置什么时候能改 | 运行时随时改 | **只能启动时**（运行中改 `os.environ` 对 `pl.thread_pool_size()` 纹丝不动） | Polars 这条要写进部署脚本 —— 改完得重启进程 |
 | 258 | 配置能不能读回 | 能：`current_setting()` 能读，`duckdb_settings()` 能列全部 **167 个** | 只有 `pl.thread_pool_size()`；`pl.Config` 的 25 个 setter 全是**表格打印格式**，跟执行无关 | Polars 没有「读回当前配置」这个概念 |
@@ -633,14 +649,14 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 263 | 压缩粒度 | **按列**（常量列几乎不占地方：本机实测 Parquet 里只多 397 字节） | **按列**（Parquet 字典编码） | 两边都按列压 —— 行式存储做不到这个 |
 | 264 | 自带存储格式 | 有：`.duckdb` 文件（行组 + 自有压缩 + 原地更新） | 没有原生格式，原生是 Parquet / Arrow IPC | 要写又要改 → 用 `.duckdb`；一次性导出、给别的系统读 → Parquet |
 | 265 | 原地更新 | 有（按行组重写） | 没有，只能重写文件 | Polars 侧的「更新」就是「重新写一遍」 |
-| 266 | 读 parquet 的口径 | 冷进程 **118.5 ms** / 热进程 **109.2 ms** | 冷进程 **101.2 ms** / 热进程 **63.6 ms** | 同一个文件换个 reader 能差 3 倍；**报数字必须带口径**（冷热进程、整表还是单列、哪个物化端点） |
+| 266 | 读 parquet 的口径 | 冷进程 **128.3 ms** / 热进程 **103.7 ms** | 冷进程 **67.5 ms** / 热进程 **22.7 ms** | 同一个文件换个 reader 能差 4.6 倍；**报数字必须带口径**（冷热进程、整表还是单列、哪个物化端点） |
 | 267 | 「读 parquet 慢」慢在哪 | 扫描只占 **32%**，七成在「收集结果 + 转 Arrow」 | —— | DuckDB 的 reader 不慢，是**产物管道**长 |
-| 268 | 读 parquet 的并行粒度 | parquet 扫描**按行组并行** —— 1 个行组的文件用不上，线程数 1→8 扫描时间不变（55.8 → 51.4 ms）；拆成 8 个行组后快 **2.1×** | 行组级并行，拆成 8 个行组后快 **3.6×** | **行组数是选 reader 之前必须看的第一个数** |
-| 269 | Arrow 的「版本」有几层 | 发行版 / 磁盘格式版本（文件外层**永远 V5**，消息版本 V1~V5 可选、**向后兼容**） / ABI | —— | 别把发行版当 ABI：pyarrow 26 / polars 2.1 / duckdb 2.0 版本差很远照样互通 |
+| 268 | 读 parquet 的并行粒度 | parquet 扫描**按行组并行** —— 1 个行组的文件用不上，线程数 1→8 扫描时间不变（53.0 → 51.4 ms）；拆成 8 个行组后快 **2.2×** | 行组级并行，拆成 8 个行组后快 **1.3×** | **行组数是选 reader 之前必须看的第一个数** |
+| 269 | Arrow 的「版本」有几层 | 发行版 / 磁盘格式版本（文件外层**永远 V5**，消息版本 V1~V5 可选、**向后兼容**） / ABI | —— | 别把发行版当 ABI：pyarrow 26 / polars 2.2 / duckdb 2.0 版本差很远照样互通 |
 | 270 | ABI 里有没有版本号 | —— | —— | **没有**：`ArrowSchema` / `ArrowArray` 里只有布局 + `release` 回调；共享靠的是**约定**（布局标准化 + 所有权回调 + `__arrow_c_stream__` 入口），不靠版本协商 |
 | 271 | 零拷贝是不是整个表的性质 | 过 DuckDB **一律要拷**（Arrow 是它的输入/输出格式，不是内部表示） | 定宽列过 polars **地址不变**（连续两次导出还是同一块）；字符串列**每次导出都重建缓冲区** | **零拷贝是列的性质**：定宽列成立、变宽列不成立 |
-| 272 | 跨框架的类型会不会断 | —— | pyarrow 26 的 decimal256 / run_end_encoded / list_view，polars 2.1 **直接不认**（decimal256 是 Rust panic，`except Exception` 接不住）；`string`/`list`/`map`/`dictionary` 被**改型** | 数据一个字节不差，**schema 变了**；跨框架传数据前先在两边各读一遍 |
-| 273 | 三个框架的「性格」 | duckdb 2.0 **最宽**：12 种类型接住 11 种（只有 decimal256 报 `NotImplementedException`），但会**偷偷改型** | polars 2.1 **最严**：3 种硬断、5 种改型；pyarrow 是参考实现，什么都原样 | **改型只动 schema，不动数据**；但 duckdb 是**语义层面**的改型（字典被解开、run-end-encoded 被解码），原始编码拿不回来 |
+| 272 | 跨框架的类型会不会断 | —— | pyarrow 26 的 decimal256 / run_end_encoded / list_view，polars 2.2 **直接不认**（decimal256 是 Rust panic，`except Exception` 接不住）；`string`/`list`/`map`/`dictionary` 被**改型** | 数据一个字节不差，**schema 变了**；跨框架传数据前先在两边各读一遍 |
+| 273 | 三个框架的「性格」 | duckdb 2.0 **最宽**：12 种类型接住 11 种（只有 decimal256 报 `NotImplementedException`），但会**偷偷改型** | polars 2.2 **最严**：3 种硬断、5 种改型；pyarrow 是参考实现，什么都原样 | **改型只动 schema，不动数据**；但 duckdb 是**语义层面**的改型（字典被解开、run-end-encoded 被解码），原始编码拿不回来 |
 | 274 | Arrow IPC 文件谁读得了 | duckdb 2.0.1 **读不了也写不了** —— `duckdb_extensions()` 的 32 项里**压根没有 `arrow`**（不是「没装」，是「没这一项」） | `pl.read_ipc` ✅ / `pl.DataFrame.write_ipc` ✅ | 不是「版本太老」，是**没有这个 reader**；格式本身 pyarrow ↔ polars 互相读得动 |
 | 275 | polars 能不能直接吃 DuckDB 的 relation | `rel` 有 `__arrow_c_stream__` ✅（没有 `__arrow_c_array__`） | `pl.from_arrow(rel)` **不报错，但静默给错形状** —— 给你一列 struct 的 Series（shape `(3,)` 而不是 `(3, 2)`） | 必须先 `.to_arrow_table()`；同一个 stream 换 pyarrow 读出来是对的（3 行 2 列） |
 | 276 | 「过滤下推」是不是同一件事 | **分两层**：计划层面（`Filters:` 塞进扫描节点）≠ 统计层面（reader 跳行组）—— `id < 100` → 1/8 行组、读盘 7.7%；`(id % 2) = 0` → 计划里照样有 `Filters:`，但 8/8 行组一个没剪 | **也剪**（实测出来的）：`use_statistics=True` 跳过 7/8 个行组，`False` 一个都不跳 —— 不靠 IO 计数器，靠「把行组弄坏看报不报错」 | **别把「计划里写着 Filters」当成「reader 跳过了数据」**；csv / json 在 DuckDB 里过滤是独立的 `FILTER` 节点，整个文件照读 |
@@ -658,7 +674,7 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 288 | 规范化函数有几种 | **只有 `nfc_normalize`**（NFD / NFKC / NFKD 全是 Catalog Error） | `str.normalize('NFC'/'NFD'/'NFKC'/'NFKD')` 四种全有 | **NFC 是唯一的公共路径** —— 实测 14 个样本逐样本一致 |
 | 289 | 兼容性分解（①→1、ﬁ→fi、Ⅻ→XII） | **补不了** —— 没有 `nfkc_normalize` | NFKC / NFKD 都能做 | `①` 和 `1` 在 DuckDB 侧永远是两个键；要对齐只能进 DuckDB 之前先在 Python 侧规范化 |
 | 290 | `strip_accents` 是不是 NFKD | 不是 —— 它是**拉丁重音剥离器**：é→e、ğ→g 会动，**ı/ø/ß/ﬁ/①/Ⅻ 原样不动** | 没有 `strip_accents`，只能 `NFKD` + 去组合标记凑 | 10 个样本里两边只有 7 个结果一样 —— 当去重键，两边的键集合不同 |
-| 291 | 「一个字」是几个（grapheme） | **有**：`length_grapheme` / `left_grapheme` / `right_grapheme` / `substring_grapheme` | **一个都没有** —— `str` 命名空间 47 个方法，没有一个带 grapheme | 家庭 emoji = 1 个字但 7 个码点；「取前 N 个字」在 Polars 侧做不到 |
+| 291 | 「一个字」是几个（grapheme） | **有**：`length_grapheme` / `left_grapheme` / `right_grapheme` / `substring_grapheme` | **一个都没有** —— `str` 命名空间 48 个方法，没有一个带 grapheme | 家庭 emoji = 1 个字但 7 个码点；「取前 N 个字」在 Polars 侧做不到 |
 | 292 | 大小写映射会不会改长度 | `upper('ß')` = `ẞ`（1 个字符，**简单映射**） | `to_uppercase('ß')` = `SS`（2 个字符，**完整映射**） | 拿 `upper(x)` 当去重键，两边结果不一样；Polars 另有 `to_titlecase`，DuckDB 一个 titlecase 函数都没有 |
 | 293 | 时间滑窗的左端点算不算 | `RANGE BETWEEN INTERVAL n DAY PRECEDING` 是**闭区间** `[t-Δ, t]` | `rolling_*_by` 默认 `closed='right'` = 左开 `(t-Δ, t]` | 差一行而且不报错；Polars 加 `closed="both"` 才跟 DuckDB 一致 |
 | 294 | 能不能把窗口里的某些行踢掉 | `EXCLUDE CURRENT ROW / GROUP / TIES / NO OTHERS` 四种全有 | **没有** EXCLUDE，得自己 group_by + join 减 | EXCLUDE 不能挂在命名窗口后面（Parser Error）；Polars 侧能拼出来，多一次聚合 + 一次 join |
@@ -672,8 +688,27 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 | 302 | 浮点补偿求和（`fsum` / `sumKahan`） | **2.0.1 才真的补偿**（2.0.0 给的是朴素 `SUM` 的结果）；`SUM(DOUBLE)` 至今还是朴素累加 | 没有内置的，只有 `sum()` | 想精确就别拿 `SUM(DOUBLE)`；2.0.0 上「DuckDB 浮点求和不准」这句话只对 `SUM(DOUBLE)` 成立 |
 | 303 | 同一个浮点查询连跑两遍 | **2.0.1 上并行聚合的归约次序固定了**（2.0.0 连跑会给出好几个末位，`SET threads=1` 才稳） | `group_by` 的**输出行顺序**不保证，末位会飘 | 对账一律用容差（`rtol=1e-9`），别用精确相等 —— 连自己跟自己都对不上 |
 | 304 | 量词能不能吃数组 | **2.0.1 支持 `ARRAY(SELECT …)`**（2.0.0 是 `Binder Error`）；`ARRAY[…]` 字面量两版都行 | `is_in` 只回答「在不在」，不回答 UNKNOWN | 三值逻辑对数组和子查询一视同仁（带 NULL 就是 UNKNOWN） |
+| 305 | `str.find` 找子串给的是字节还是字符 | `strpos('订单1','1')` → **3**（第几个**字符**，1 起数） | **2.2 起给字符偏移**（2.1 给的是字节偏移 6） | 口径对齐了（只差 1 起 / 0 起）—— 但**从 2.1 升上来的代码必须重查**：拿旧的字节偏移去切 UTF-8 会切出半个汉字 |
+| 306 | `mean()` / `median()` 遇到非数值列 | `AVG(VARCHAR)` → `Binder Error: No function matches the given name and argument types 'avg(VARCHAR)'` | **2.2 起抛 `InvalidOperationError`**（2.1 静默给 `None`） | 「空」和「不能算」现在分得清了；想保留旧行为得自己兜 |
+| 307 | SQL 里字符串函数的返回类型 | `length()` → BIGINT | **2.2 起 Int64**（2.1 是 UInt32） | 对齐了 —— UInt32 窄，量大了会溢出 |
+| 308 | 传列当标量参数时报什么错 | —— | **2.2 起是 `ShapeError`**（2.1 是 `ComputeError`） | 只写 `except ComputeError:` 会漏接；改成 `except PolarsError` |
+| 309 | `from_dicts` 遇到多出来的键 | —— | **2.2 起抛 `ComputeError: extra key in dict 1: "b"`**（2.1 静默丢掉那个键） | 显式给 schema，或先把键统一 |
+| 310 | Polars 的 SQL 方言能改表 | `INSERT` / `UPDATE` / `DELETE` 齐全，带约束和事务 | **2.2 起 SQLContext 里有 DML**（2.1 是 `statement type is not supported`） | 但**没有约束、没有事务** —— 见下一条 |
+| 311 | SQL 里插重复主键 | `Constraint Error: Duplicate key "id: 1" violates primary key constraint.` | **Polars 2.2 静默插进去**：`create table pk (id integer primary key)` 照收不误，插两遍 id=1 得到 2 行 | 主键 / unique / not null 在 Polars 的 SQL 里**只是语法、不生效** |
+| 312 | Polars 的 SQL 方言能建视图和宏 | `CREATE VIEW` / `CREATE MACRO`，catalog 级、跨连接持久 | **2.2 起 SQLContext 里有**（2.1 是 `statement type is not supported`） | 但**只在那个 context 里** —— 换个 context 就是 `relation 'v' was not found` |
+| 313 | 窗口 frame 带偏移 | ROWS / RANGE / GROUPS 全支持，数字偏移和 INTERVAL 都行 | **2.2 起 RANGE 带数字偏移支持**（2.1：`sum with window frame 'RANGE BETWEEN 1 PRECEDING AND CURRENT ROW' is not supported`） | 16 条 frame 实测 **12 条两边逐值一致**；**ROWS 带 FOLLOWING、GROUPS 带偏移、RANGE 带 INTERVAL 仍不行** |
+| 314 | PIVOT / UNPIVOT | `PIVOT (...) ON ... USING ...`，也有 `UNPIVOT` | **2.2 起有 `PIVOT(sum(v) FOR g IN ('a','b'))`**（2.1 是 `not yet implemented`） | 写法不一样：Polars 只认 DuckDB 那种窄写法，SQL 标准那种 `PIVOT (...) ON ...` 两边都不认；**UNPIVOT 2.2 仍报错** |
+| 315 | 正则函数 | `regexp_substr` / `regexp_matches` / `regexp_replace` 都有 | **2.2 起 `regexp_substr` / `regexp_matches` 有了**（2.1：`unsupported function 'regexp_substr'`） | 函数名对上了，**语义还没逐条对过账** |
+| 316 | 分位数 | `percentile_cont` / `percentile_disc` | **2.2 起有了**（2.1：`unsupported function 'percentile_cont'`） | 0.5 分位两边都给 2.0，插值口径一致 |
+| 317 | SQL 查询参数 | `?` 占位符 | **2.2 起 `$1` / `$name` + `params=`**（2.1 连 `params=` 这个参数都没有） | 占位符写法不同（`?` vs `$1`） |
+| 318 | SQL 的连接方式 | `JOIN ... ON` / `POSITIONAL JOIN` / `LATERAL` | **2.2 起 POSITIONAL JOIN 和 LATERAL 都有了**（2.1：`unsupported SQL join constraint` / `` `LATERAL` clause is not supported ``） | 2.2 的 LATERAL 要显式给别名（`lateral (...) as b`） |
+| 319 | `UNNEST ... WITH ORDINALITY` | 有 | **2.2 起有了**（2.1：`UNNEST table alias requires 1 column name, found 2`） | 别名要给两个列名 |
+| 320 | Polars 的 SQL 还差什么 | 事务 / `MERGE` / `ALTER` / `RETURNING` / `ON CONFLICT` / `UPDATE ... FROM` 都有 | **2.2 起逐条报错**：`BEGIN` → `` `BEGIN` is not supported: there are no transactions, and each statement applies as it runs `` | DuckDB 的 DML 能当事务型库用，Polars 的不能 |
+| 321 | 多维聚合（ROLLUP / CUBE / GROUPING SETS / GROUPING()） | 全都有 | **Polars 的 SQL 方言里一直都有**（2.1 就有）；**DataFrame API 里没有** | 用 SQLContext 写得出来，写 DataFrame 就得手搓 —— 这条**不是** 2.2 的新功能 |
+| 322 | `COPY TO` / `COPY FROM` | 都有 | **2.2 起 `COPY TO` 有了**；`COPY FROM` 能跑但会撞类型推断 | 文件读取的开关是 `SQLContext(allow_file_reads=False)` |
+| 323 | 新 Python API | —— | **2.2 起有**：`pl.scan_database` / `pl.date_diff` / `str.from_code_point` / `Expr.x_log_y` / `str.replace` 逐行模式 | `str.replace` 逐行模式 2.1 直接报 `dynamic pattern length in 'str.replace' expressions is not supported yet` |
 
-> 第 6 条的坑：`con.execute(sql)` 在 2.0 里返回的是连接对象而不是结果，`.arrow()` 已经不存在；退而用 `con.execute(sql).to_arrow_table()` 会警告 "makes an extra copy of the rows" —— 那份拷贝是**内存**代价；**时间**上哪条路快取决于文件的行组数（本项目这份 1 行组的 fixture 上，反而是 `execute()` 快 1.40×），所以别照着警告改代码。
+> 第 6 条的坑：`con.execute(sql)` 在 2.0 里返回的是连接对象而不是结果，`.arrow()` 已经不存在；退而用 `con.execute(sql).to_arrow_table()` 会警告 "makes an extra copy of the rows" —— 那份拷贝是**内存**代价；**时间**上哪条路快取决于文件的行组数（本项目这份 1 行组的 fixture 上，反而是 `execute()` 快 1.19×），所以别照着警告改代码。
 
 第 8~10 条在下面三节里展开：`方言差异专场`、`流式处理与内存`、`自定义函数（UDF）`；
 第 11~14 条在 `ASOF JOIN（时间序列 join）`、第 15~17 条在 `JSON 与嵌套类型`、第 18~20 条在 `索引与点查` 里展开；
@@ -725,6 +760,17 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 epoch_ms 的回归 / pytz 依赖 / fsum 补偿 / 并行聚合确定性 / 量词吃数组）分别在
 `字符串相似度与编辑距离`、`MERGE INTO`、`日期时间与时区`、`金额与 Decimal`、
 `量词与相关子查询` 里展开。
+第 305~323 条（Polars 2.2 的十九条变更：`str.find` 的偏移 / `mean`·`median` 的类型 /
+SQL 字符串函数的类型 / 标量参数的报错类型 / `from_dicts` 的严格性 / SQL 的 DML /
+主键不生效 / 视图与宏 / 窗口 frame 偏移 / PIVOT / 正则函数 / 分位数 / 查询参数 /
+POSITIONAL JOIN 与 LATERAL / UNNEST WITH ORDINALITY / 还差什么 / 多维聚合 / COPY /
+新 Python API）分别在
+`正则与字符串`、`聚合函数语义`、`增删改（DML）`、`约束与完整性`、
+`视图、宏与持久化对象`、`窗口函数`、`透视与重塑`、`量词与相关子查询`、
+`多维聚合`、`调引擎与改配置` 里展开；
+第 305~323 条里凡是跟「Polars 自带的 SQL」有关的，
+都在 `调引擎与改配置` 的 §3「Polars 自带的 SQL」里有一张**逐条实测的总表**
+（Polars 2.1 / Polars 2.2 / DuckDB 三列并排，报错原文照抄）。
 
 两边都能把过滤和投影下推到 Parquet 扫描，用 `--explain` 可以直接看到：
 
@@ -774,7 +820,7 @@ con.register("t", polars_df)  # Polars -> DuckDB
 | 5 | 透视表缺失组合 | 填 **NULL** | 填 **0**，且 NULL 类别会造出一个叫 `"null"` 的列 | Polars 侧 `fill_null(0)` |
 | 6 | 按组取第一条 | `DISTINCT ON (region)` | 无等价语法 | `sort` + `unique(subset=, keep="first")` |
 | 7 | 递归 CTE | `WITH RECURSIVE` 支持 | **不支持** | 只能用 `int_range` 展开，或做不到 |
-| 8 | 改数据 | `UPDATE` / `DELETE` 原地改 | 无原地修改 | `with_columns` + `filter` 返回新表 |
+| 8 | 改数据 | `UPDATE` / `DELETE` 原地改 | DataFrame API 无原地修改（2.2 起 SQL 方言有 DML，但**无约束、无事务**） | `with_columns` + `filter` 返回新表 |
 | 9 | 窗口默认 frame | `ORDER BY x` 不带 frame 默认 RANGE | `cum_sum()` 是 ROWS 口径 | SQL 显式写 `ROWS BETWEEN …` |
 | 10 | 集合运算里的 NULL | `EXCEPT`/`INTERSECT` 中 NULL 相等 | 无对应函数 | `join(..., nulls_equal=True)` |
 | 11 | 序列端点 | `generate_series` 含 / `range` 不含 | `int_range` 不含 / `date_range` 含 | `int_range(1, 6)` |
@@ -784,8 +830,8 @@ con.register("t", polars_df)  # Polars -> DuckDB
 | 15 | 整数求和 | BIGINT sum → HUGEINT | Int64 sum 溢出静默回绕 | 先转 Int128 / Decimal |
 | 16 | 分位数插值 | `quantile_cont` = linear | `quantile()` 默认 nearest | `interpolation="linear"` |
 | 17 | 近似 distinct | HLL | HLL | 误差方向不固定 |
-| 18 | 多维小计 | `ROLLUP` / `CUBE` / `GROUPING SETS` | 三个都没有 | 两次 `group_by` + `concat` 手工拼 |
-| 19 | 小计的占位 NULL | `GROUPING()` 可区分占位与真 NULL | 没有 | 自己加一列 `level` 标记 |
+| 18 | 多维小计 | `ROLLUP` / `CUBE` / `GROUPING SETS` | **DataFrame API 没有**（SQL 方言有，逐值对得上） | 两次 `group_by` + `concat` 手工拼 |
+| 19 | 小计的占位 NULL | `GROUPING()` 可区分占位与真 NULL | **DataFrame API 没有**（SQL 方言有） | 自己加一列 `level` 标记 |
 | 20 | PIVOT 的缺失组合 | 填 **NULL** | 填 **0**（`sum`） | 语义不同，`IS NOT NULL` 过滤结果不同 |
 | 21 | PIVOT 的行序 | 不保证 | 保证 | DuckDB 侧 `ORDER BY` |
 | 22 | UNPIVOT 的 NULL | 简化语法丢 / `INCLUDE NULLS` 留 | 全留 | DuckDB 侧用 `INCLUDE NULLS` |
@@ -817,7 +863,7 @@ con.register("t", polars_df)  # Polars -> DuckDB
 | 物化 | DuckDB | 27.1 MB | 108.2 MB | **4.00×** | O(n) |
 | 物化 | Polars | 19.1 MB | 76.3 MB | **4.00×** | O(n) |
 | 流式 | DuckDB | 3.3 MB | 2.7 MB | 0.81× | O(1) |
-| 流式 | Polars | 1.9 MB | 1.9 MB | 1.00× | O(1) |
+| 流式 | Polars | 1.5 MB | 1.5 MB | 1.00× | O(1) |
 
 数据翻 4 倍，物化的驻留量精确地翻 4 倍，流式的几乎不动 —— 这就是「有没有物化」的区别。
 四种做法的 `SUM(revenue)` 逐值一致 ✅。
@@ -837,46 +883,67 @@ con.register("t", polars_df)  # Polars -> DuckDB
 
 `uv run python src/udf_demo.py` 用同一个自定义规则，两边各写几种，量「算这条规则」的代价（输入已物化，不含扫描 Parquet 的时间）。
 
-实测（**100 万行** = 脚本默认数据量，本机，两组规则）：
+实测（**100 万行** = 脚本默认数据量，本机，两组规则；
+同一份代码连跑 5 遍，下面的数是每格取中位数，倍数按表里显示的数字算）：
 
 | 引擎 | 写法 | 实现细节 | 轻量规则 | 计算密集规则 |
 | --- | --- | --- | --- | --- |
-| DuckDB | 原生 SQL | `CASE WHEN` | 9.7 ms | **12.4 ms** |
-| DuckDB | Python UDF | `type='native'`（**逐行**） | 206.4 ms | 298.2 ms |
-| DuckDB | Python UDF | `type='arrow'`（批）+ pyarrow.compute | 605.5 ms | 1744.6 ms |
-| DuckDB | Python UDF | `type='arrow'`（批）+ **numpy** | 199.1 ms | 125.2 ms |
-| Polars | 原生表达式 | `when/then` | **4.6 ms** | 56.5 ms |
-| Polars | `map_batches` | 批内**逐行** Python | 166.2 ms | 274.6 ms |
-| Polars | `map_batches` | 批内**向量化** | 4.2 ms | 50.0 ms |
+| DuckDB | 原生 SQL | `CASE WHEN` | 13.3 ms | **11.8 ms** |
+| DuckDB | Python UDF | `type='native'`（**逐行**） | 251.6 ms | 292.4 ms |
+| DuckDB | Python UDF | `type='arrow'`（批）+ pyarrow.compute | 579.8 ms | 1328.1 ms |
+| DuckDB | Python UDF | `type='arrow'`（批）+ **numpy** | 97.2 ms | 122.7 ms |
+| Polars | 原生表达式 | `when/then` | **4.7 ms** | 42.6 ms |
+| Polars | `map_batches` | 批内**逐行** Python | 169.0 ms | 273.6 ms |
+| Polars | `map_batches` | 批内**向量化** | 4.6 ms | 45.8 ms |
 
-七种写法结果逐值一致 ✅。同一份脚本连跑几次，这张表里**原生那两行浮动最大**
-（它们本身只占 4~57 ms，机器一忙就飘 —— 机器是共享的），
-UDF 那几行很稳。
+七种写法结果逐值一致 ✅。同一份脚本连跑 5 遍，**每一行都有自己的抖动区间**：
+DuckDB 原生 SQL 9~29 ms（相对波动最大，3.1×）、Polars 批内向量化 4.0~9.2 ms、
+arrow UDF 两行 433~726 ms / 94~174 ms（绝对值飘得最厉害），
+最稳的是 Polars 批内逐行 166~171 ms。**表里给的是中位数，单次数字别当真。**
 
 五个反直觉的发现：
 
 1. **同样叫「Python UDF」，两个引擎的默认粒度不一样。** DuckDB 的 `type='native'` 是**逐行**调用
    （每行跨一次 Python/C 边界），Polars 的 `map_batches` 拿到的**是整批**。
 2. **DuckDB 的 arrow UDF 是批式接口，但函数体怎么写决定成败** —— 同一批数据，
-   numpy 函数体比 pyarrow.compute 函数体快 **3.0×（轻量）~ 13.9×（计算密集）**。
+   numpy 函数体比 pyarrow.compute 函数体快 **6.0×（轻量）~ 10.8×（计算密集）**。
    原因是 `pc.if_else` 在 ChunkedArray 上做标量广播很慢，
    numpy 走的是连续内存。
-3. **批式接口不一定比逐行快。** 轻量规则下，用 pyarrow.compute 写的 arrow UDF（605.5 ms）
-   甚至比逐行 UDF（206.4 ms）还慢 —— 慢 2.9 倍。
-4. **「原生」的赢家随规则变。** 轻量规则 Polars 原生表达式更快（4.6 ms vs 9.7 ms），
-   计算密集规则反过来 DuckDB 原生 SQL 更快（12.4 ms vs 56.5 ms）—— 原因见下一条。
-5. **分支求值：两个引擎选对分支的结果一样，但算的遍数不一样。**
-   构造一条规则，每个分支里都塞一次 `power()`（脚本第 3 部分实测）：
+3. **批式接口不一定比逐行快。** 轻量规则下，用 pyarrow.compute 写的 arrow UDF（579.8 ms）
+   甚至比逐行 UDF（251.6 ms）还慢 —— 慢 2.3 倍。
+4. **「原生」的赢家随规则变。** 轻量规则 Polars 原生表达式更快（4.7 ms vs 13.3 ms），
+   计算密集规则反过来 DuckDB 原生 SQL 更快（11.8 ms vs 42.6 ms）—— 原因见下一条。
+5. **分支求值：两个引擎都是逐行短路，只算命中的那个分支。**
+   先看计时。构造一条规则，每个分支里都塞一次 `power()`（脚本第 3 部分实测）：
 
    | 引擎 | 单分支 | 四分支 | 四分支 ÷ 单分支 |
    | --- | --- | --- | --- |
-   | DuckDB `CASE WHEN` | 6.8 ms | 9.2 ms | **1.4×** |
-   | Polars `when/then` | 19.4 ms | 88.6 ms | **4.6×** |
+   | DuckDB `CASE WHEN` | 6.4 ms | 8.5 ms | 1.3× |
+   | Polars `when/then` | 19.4 ms | 35.3 ms | 1.8× |
 
-   DuckDB 的四分支几乎没变贵（真按四遍算的话，比例应该 ≥ 4×）—— 它按行选分支；
-   Polars 那边四个分支**全算了一遍**才挑对的那条。
-   两个引擎选中的分支结果完全一致（脚本里跟 NumPy 逐行算的基准对过账，最大偏差 0.00e+00），
-   差的只是**算几遍** —— 分支越多、每支越贵，差距越大。
+   **光看这个倍数判不出「算了几遍」** —— 固定开销会把倍数往 1 拉，
+   而且倍数还随数据分布变（哪个分支命中的行多，代价就不一样）。
+   所以直接问引擎：分支体到底算没算。
+   探针的做法是**把布尔性质变成「报不报错」**：分支体写成 `cast(s AS INTEGER)`，
+   而 `s` 里有一半是 `'abc'`（转整数必报错）—— 三组对照，报不报错就是答案：
+
+   | 对照组 | DuckDB | Polars |
+   | --- | --- | --- |
+   | 条件一行都不命中 | 没报错 → **这个分支体没被算** | 没报错 → **这个分支体没被算** |
+   | 条件命中那几行 | 报错了 → 分支体被算了 | 报错了 → 分支体被算了 |
+   | 会报错的值在不命中的行上 | 没报错 → **这个分支体没被算** | 没报错 → **这个分支体没被算** |
+
+   → **两个引擎都是逐行短路**（polars 2.1.0 和 2.2.0 实测一致）：
+   一个分支的条件一行都不命中，整个分支都不算；命中的行只算自己那条分支。
+   两个引擎选中的分支结果完全一致（脚本里跟 NumPy 逐行算的基准对过账，最大偏差 0.00e+00）。
+   所以四分支比单分支贵的那点，差的是**每个分支的固定代价**
+   （多一次条件判断、多一次拼装），**不是「算了几遍」的差别** —— 这也正是第 4 条的成因：
+   Polars 的分支固定代价更高，分支多、每支的活重时，差距就显出来了。
+
+   顺带一个例外：分支体**不是逐行的**时候（脚本里用的是 `cum_sum`），又是另一回事 ——
+   选中行的值 `[1.0, 6.0, 15.0]` 等于**整列** cum_sum 的值，而不是命中行自己累加的
+   `[1.0, 4.0, 9.0]`。也就是说这类表达式是**整列算完再按条件遮罩** ——
+   累计/窗口本来就得看整列，跟 CASE 怎么选分支无关。
 
 选型口诀：
 
@@ -894,44 +961,45 @@ UDF 那几行很稳。
 每个「引擎 × 线程数」组合放进独立子进程，再把所有组合**交错跑若干轮**（每轮把所有组合测一遍），
 最后分别给两个口径：「各轮中位数的中位数」和「所有轮次里的最快一次」。
 
-机器状态：8 核，load1 在 2.4~2.9 之间 —— 这是台共享开发机，数字只能看相对关系
-（同一台机器忙起来 load1 能飘到 5.7，那一轮测出来的加速比要保守看）。
+机器状态：8 核，load1 在 3.3~3.8 之间 —— 这是台共享开发机，数字只能看相对关系
+（同一台机器加满负载时 load1 实测能飘到 4.5，那一轮测出来的加速比要保守看）。
 
 **口径一：各轮中位数的中位数（ms）**
 
 | 查询 | 引擎 | 1 线程 | 2 线程 | 4 线程 | 8 线程 | 8 线程加速比 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 区域 × 类目 Top-N | DuckDB | 177.2 | 99.2 | 60.3 | 60.7 | 2.92× |
-| 区域 × 类目 Top-N | Polars | 155.3 | 83.4 | 49.5 | 46.1 | **3.37×** |
-| 每日收入趋势 | DuckDB | 146.9 | 82.6 | 50.3 | 51.2 | 2.87× |
-| 每日收入趋势 | Polars | 138.7 | 73.9 | 42.8 | 40.4 | **3.43×** |
-| 高价值客户 Top 20 | DuckDB | 159.5 | 95.1 | 60.5 | 58.2 | 2.74× |
-| 高价值客户 Top 20 | Polars | 190.1 | 105.1 | 61.8 | 54.9 | **3.46×** |
+| 区域 × 类目 Top-N | DuckDB | 179.0 | 100.9 | 61.2 | 62.5 | 2.86× |
+| 区域 × 类目 Top-N | Polars | 154.2 | 88.2 | 48.8 | 45.8 | **3.37×** |
+| 每日收入趋势 | DuckDB | 149.1 | 84.2 | 50.6 | 53.1 | 2.81× |
+| 每日收入趋势 | Polars | 138.1 | 72.9 | 41.2 | 37.5 | **3.68×** |
+| 高价值客户 Top 20 | DuckDB | 162.4 | 98.8 | 61.8 | 66.0 | 2.46× |
+| 高价值客户 Top 20 | Polars | 185.8 | 108.2 | 66.9 | 63.8 | **2.91×** |
 
 **口径二：所有轮次里的最快一次（ms）** —— 更接近「机器空闲时」的上限
 
 | 查询 | 引擎 | 1 线程 | 2 线程 | 4 线程 | 8 线程 | 8 线程加速比 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 区域 × 类目 Top-N | DuckDB | 171.0 | 96.8 | 58.1 | 58.3 | 2.93× |
-| 区域 × 类目 Top-N | Polars | 152.7 | 79.7 | 48.6 | 42.4 | **3.60×** |
-| 每日收入趋势 | DuckDB | 144.8 | 81.4 | 48.0 | 47.4 | 3.05× |
-| 每日收入趋势 | Polars | 137.2 | 71.6 | 40.6 | 36.1 | **3.80×** |
-| 高价值客户 Top 20 | DuckDB | 154.7 | 90.6 | 55.2 | 54.1 | 2.86× |
-| 高价值客户 Top 20 | Polars | 186.7 | 100.7 | 56.2 | 48.9 | **3.82×** |
+| 区域 × 类目 Top-N | DuckDB | 173.1 | 97.7 | 57.8 | 58.1 | 2.98× |
+| 区域 × 类目 Top-N | Polars | 149.2 | 79.9 | 45.0 | 39.1 | **3.82×** |
+| 每日收入趋势 | DuckDB | 145.8 | 82.5 | 49.0 | 48.6 | 3.00× |
+| 每日收入趋势 | Polars | 136.3 | 69.6 | 39.1 | 32.1 | **4.25×** |
+| 高价值客户 Top 20 | DuckDB | 155.4 | 94.3 | 57.8 | 56.5 | 2.75× |
+| 高价值客户 Top 20 | Polars | 179.9 | 100.7 | 60.9 | 50.8 | **3.54×** |
 
 结论：
 
-- **Polars 的扩展性更好。** 三个查询的 8 线程加速比（中位数口径）Polars 3.37× / 3.43× / 3.46×，
-  DuckDB 2.92× / 2.87× / 2.74×；最快一次口径也全部是 Polars 赢（3.60× / 3.80× / 3.82× vs 2.93× / 3.05× / 2.86×）。
-- **两个引擎在 2 线程时就有接近线性的收益**（DuckDB 1.68×~1.79×、Polars 1.81×~1.88×，并行效率 84%~94%）——
-  这个量级的查询到 2 线程都还没把 CPU 用满，真正掉效率是从 4 线程起（效率 66%~81%）。
-- **并行效率掉得厉害**（效率 = 加速比 / 线程数）：8 线程时 DuckDB 只有 34%~36%，Polars 42%~43%。
-  线程不是加得越多越好 —— DuckDB 三个查询里**有两个**是 8 线程比 4 线程慢（60.3 → 60.7、50.3 → 51.2）。
-- **轮间波动这次比加速比小一个量级**：同一组合各轮中位数的 max/min 最高只到 1.08×
-  （Polars 高价值客户 Top 20 4 线程），而同一组合的加速比是 3.08× —— 这一轮机器闲，测得干净。
-  但这不是保证：加速比本身也在动 —— 同一轮里 Polars 三个查询的 8 线程加速比就在 3.37×~3.46× 之间。
+- **Polars 的扩展性更好。** 三个查询的 8 线程加速比（中位数口径）Polars 3.37× / 3.68× / 2.91×，
+  DuckDB 2.86× / 2.81× / 2.46×；最快一次口径也全部是 Polars 赢（3.82× / 4.25× / 3.54× vs 2.98× / 3.00× / 2.75×）。
+- **两个引擎在 2 线程时就有接近线性的收益**（DuckDB 1.64×~1.77×、Polars 1.72×~1.89×，并行效率 82%~95%）——
+  这个量级的查询到 2 线程都还没把 CPU 用满，真正掉效率是从 4 线程起（效率 66%~84%）。
+- **并行效率掉得厉害**（效率 = 加速比 / 线程数）：8 线程时 DuckDB 只有 31%~36%，Polars 36%~46%。
+  线程不是加得越多越好 —— DuckDB 三个查询在**中位数口径下全是** 8 线程比 4 线程慢
+  （61.2 → 62.5、50.6 → 53.1、61.8 → 66.0）。
+- **轮间波动跟加速比已经只差一个量级的一半**：同一组合各轮中位数的 max/min 最高到 1.45×
+  （Polars 高价值客户 Top 20 8 线程），而同一组合的加速比是 2.91× —— 机器比上次忙，波动明显变大。
+  加速比本身也在动 —— 同一轮里 Polars 三个查询的 8 线程加速比就在 2.91×~3.68× 之间。
   「8 线程比 1 线程快 3 倍」这种结论，说到底是噪声 —— 想看真实上限得在机器空闲时重测。
-- **机器闲的时候测出来的加速比是偏乐观的上限**：本次 load1 在 2.4~2.9 之间（8 核）；
+- **机器闲的时候测出来的加速比是偏乐观的上限**：本次 load1 在 3.3~3.8 之间（8 核）；
   负载接近核数时，多线程引擎抢不到 CPU，线程越多亏得越多。
 
 结果一致性：六个「查询 × 引擎」组合在 1/2/4/8 线程下结果**完全一致**（SUM 相对差 ≤ 8.53e-15）。
@@ -971,19 +1039,19 @@ UDF 那几行很稳。
 大数据对账：40 万行 × 4 列逐值一致 ✅（这份数据里成交时间戳刻意和报价错开了 500 微秒，不存在并列；
 场景 2 说明了有并列时两边会选到不同的行）。
 
-性能（40 万成交 × 20 万报价，本机，load1 = 1.6）：
+性能（40 万成交 × 20 万报价，本机，load1 = 3.3）：
 
 | 做法 | 耗时 (ms，中位数) |
 | --- | --- |
-| DuckDB ASOF JOIN（端到端，含扫 parquet） | 65.2 |
-| Polars `join_asof`（只算 join，输入已排序） | **7.8** |
-| Polars 读 parquet + 排序 | 44.0 |
-| Polars 端到端（读 + 排 + join） | 55.0 |
+| DuckDB ASOF JOIN（端到端，含扫 parquet） | 88.8 |
+| Polars `join_asof`（只算 join，输入已排序） | **11.1** |
+| Polars 读 parquet + 排序 | 46.3 |
+| Polars 端到端（读 + 排 + join） | 66.0 |
 
-- 只看 join 这一步：Polars 7.8 ms vs DuckDB 65.2 ms，快 8.4×。
-- 但 DuckDB 那 65.2 ms 里**已经包含了把右表排好**的成本；Polars 端到端 55.0 ms 比「只算 join」多了 47.2 ms，
-  这 47.2 ms 就是「Polars 必须自己排序」的代价（单独测的「读 parquet + 排序」是 44.0 ms）—— DuckDB 一次 ASOF JOIN 就把它藏起来了。
-- 结论：**Polars 两头都快 —— join 这一步快 8.4×，端到端也快 1.2×（55.0 ms vs 65.2 ms）**；
+- 只看 join 这一步：Polars 11.1 ms vs DuckDB 88.8 ms，快 8.0×。
+- 但 DuckDB 那 88.8 ms 里**已经包含了把右表排好**的成本；Polars 端到端 66.0 ms 比「只算 join」多了 54.9 ms，
+  这 54.9 ms 就是「Polars 必须自己排序」的代价（单独测的「读 parquet + 排序」是 46.3 ms）—— DuckDB 一次 ASOF JOIN 就把它藏起来了。
+- 结论：**Polars 两头都快 —— join 这一步快 8.0×，端到端也快 1.35×（66.0 ms vs 88.8 ms）**；
   但 DuckDB 的写法更省心（不用管排序，也不用管 INNER/LEFT 的默认差异）。
 
 ## JSON 与嵌套类型
@@ -1039,22 +1107,28 @@ Polars → `con.register()` → DuckDB 两个方向来回转都不丢信息、�
 | 做法 | 耗时 |
 | --- | --- |
 | DuckDB 抽 1 个字段 | 114 ms |
-| DuckDB 抽 3 个字段 | 292 ms（每多抽一个字段 ≈ **+89 ms**，基本线性） |
-| Polars 整份解码成 struct（20 万行） | 290 ms |
-| Polars 解码之后取 3 个字段 | **2.0 ms** |
+| DuckDB 抽 3 个字段 | 297 ms（每多抽一个字段 ≈ **+91 ms**，基本线性） |
+| Polars 整份解码成 struct（20 万行） | 287 ms |
+| Polars 解码之后取 3 个字段 | **1.4 ms** |
 
 DuckDB 的 `json_extract` 是「一行一次解析」，抽 N 个字段就解析 N 次；Polars 是「整份解码成 struct」，
 解码一次之后取字段是纯内存操作。所以**数据在磁盘上就是 JSON 文本时，DuckDB 侧最好先把需要的字段抽出来落成列**，
 别在下游反复抽。
 
-读一份 NDJSON 谁快（load1 = 1.7）：DuckDB `read_json_auto` 248.2 ms vs Polars `read_ndjson` 137.7 ms —— **Polars 快 1.8×**。
+读一份 NDJSON 谁快（load1 = 3.1）：DuckDB `read_json_auto` 242.6 ms vs Polars `read_ndjson` 149.1 ms —— **Polars 快 1.6×**。
 两边读出来的行数一致（200,000 / 200,000），`amount` 求和一致（34996936.3200002 vs 34996936.319999985）。
 
-> 这一条跟 DuckDB 的版本**无关**：把 duckdb 2.0.0 和 2.0.1 各跑两遍，耗时没有差别
-> （2.0.0：239 / 244 ms；2.0.1：241 / 246 ms），Polars 侧两版都是 124~131 ms。
-> 也不是机器负载造成的 —— 同一台机器上把负载从 0 加到 24 个满负荷进程，
-> 比值一直在 1.5×~1.9× 之间，没有回到「打平」。
-> （README 上一版写的「两边基本打平」，在现在这台机器上复现不出来。）
+> 这一条**两个引擎的版本都换了，比值也没动**：
+> DuckDB 那边把 2.0.0 和 2.0.1 各跑两遍，耗时没有差别（2.0.0：239 / 244 ms；2.0.1：241 / 246 ms）；
+> Polars 那边把 2.1.0 和 2.2.0 各跑一遍，比值也没变（2.1.0：238.7 / 125.7 ms = 1.90×；
+> 2.2.0：248.3 / 129.5 ms = 1.92×，Python 也从 3.12 换成了 3.13）。
+>
+> 机器负载会压缩这个比值，但**压不到打平** —— 不过这里有个测法的坑：
+> 「DuckDB 跑完 N 遍、再换 Polars 跑 N 遍」这种分组口径在 load 8 时会塌到 **1.07×**，
+> 因为先测的那边占了先手、后测的那边在抢 CPU；**交替着测**（A/B/A/B…）才是公平口径，
+> 同样的 load 8 下给出的是 1.36~1.41×，空闲时 1.86~1.96×。
+> （README 上一版写的「比值一直在 1.5×~1.9× 之间，没有回到打平」用的正是分组口径 ——
+> 那个口径在 load 8 时明明塌到了 1.07×。结论碰巧对，支撑它的数不能用。）
 
 → 上面讲的是 JSON 的**主线**（怎么读、怎么取字段、类型推断的坑、解析代价）。
 json 扩展整个函数面的逐个对账见下一节。
@@ -1072,7 +1146,7 @@ json 扩展整个函数面的逐个对账见下一节。
 json 扩展是**静态链接**的（`install_mode = STATICALLY_LINKED`），不联网、不装扩展就能用。
 
 > 口径：本节所有数字都来自 `uv run python src/json_full_demo.py --rows 200000 --repeat 5`
-> 的**一次串行**运行（load1 = 1.2）。demo 自己会打印机器状态 —— 共享开发机上绝对值会飘，看相对关系。
+> 的**一次串行**运行（load1 = 1.8）。demo 自己会打印机器状态 —— 共享开发机上绝对值会飘，看相对关系。
 
 ### 1. 取值：五种写法，三种返回类型
 
@@ -1286,7 +1360,7 @@ id    UBIGINT  42       $.user.id      $.user
 | `json_remove('{"a":1,"b":2}', '$.a')` | `{"b":2}` |
 
 Polars 侧没有 JSON 构造器：造 JSON 只能自己拼字符串，改 JSON 只能 `json_decode` 成 struct → 改 → 再 encode ——
-而 Polars 2.1 连 `str.json_encode` 都没有（只有 `DataFrame.write_json` / `write_ndjson`）。
+而 Polars 2.2 连 `str.json_encode` 都没有（只有 `DataFrame.write_json` / `write_ndjson`）。
 
 ### 7. 合并语义三兄弟
 
@@ -1508,9 +1582,9 @@ Binder Error: __internal_json_copy_to_geojson is for internal use only
 
 | 做法 | DuckDB (ms) | Polars (ms) | 倍数 |
 | --- | --- | --- | --- |
-| A. NDJSON → 强类型列 → 求和 | 153.9 | **92.9** | Polars 快 1.66× |
-| B. JSON 文本行 → 取嵌套字段 | **170.3** | 557.6 | DuckDB 快 3.27× |
-| C. JSON 文本行 → 照 schema 投影 | 529.0 | **518.0** | Polars 快 1.02× |
+| A. NDJSON → 强类型列 → 求和 | 155.1 | **90.4** | Polars 快 1.72× |
+| B. JSON 文本行 → 取嵌套字段 | **166.1** | 539.7 | DuckDB 快 3.25× |
+| C. JSON 文本行 → 照 schema 投影 | 561.6 | **452.9** | Polars 快 1.24× |
 
 口径：
 
@@ -1525,13 +1599,13 @@ Binder Error: __internal_json_copy_to_geojson is for internal use only
 → 两边读到的行数都是 200,000。倍数是用**表里显示的那两个毫秒数**算的。
 
 → 读法：**B 是 DuckDB 赢**（单点路径提取，DuckDB 的 JSON 解析器更快，3.2× 左右）；
-**C 基本打平**（照 schema 投影，Polars 的 `str.json_decode` 只快 1.0~1.1×，落在噪声里，不算结论）。
-A 是「整份读成强类型列再聚合」，Polars 领先（1.7~1.9×）。
+**C 基本打平**（照 schema 投影，Polars 的 `str.json_decode` 只快 1.08~1.24×，落在噪声里，不算结论）。
+A 是「整份读成强类型列再聚合」，Polars 领先（1.6~1.8×）。
 
-> C 这一行的差距**很窄**：另一次串行重跑是 531.8 / 464.9（1.14×），Polars 侧 464.9–518.0 ms 之间飘。
-> 共享开发机上这是常态 —— C 这一行「谁快」都算不上结论（两次跑是 1.02× 和 1.14×，都在噪声量级），
+> C 这一行的差距**很窄**：另一次串行重跑是 584.0 / 541.6（1.08×），Polars 侧 452.9–541.6 ms 之间飘。
+> 共享开发机上这是常态 —— C 这一行「谁快」都算不上结论（两次跑是 1.08× 和 1.24×，都在噪声量级），
 > 「快多少」更别当精确值用。
-> A / B 两行在两次跑里方向和量级都没变（A 1.66×–1.92×，B 3.20×–3.27×）。
+> A / B 两行在两次跑里方向和量级都没变（A 1.72× 和 1.72×，B 3.22× 和 3.25×）。
 
 ### 16. 覆盖自检：57 / 57
 
@@ -1562,7 +1636,7 @@ A 是「整份读成强类型列再聚合」，Polars 领先（1.7~1.9×）。
 → **「有对应物」≠「语义一样」**：第 1 节 `json_value` 的引号、第 4 节 `json_normalize` 的形状
 （Polars 是摊平成表）、第 5 节 `json_each` 的路径（Polars 没有 `fullkey`），三处都对不上。
 
-Polars 2.1 的 JSON API 表面（实测过，不是印象）：
+Polars 2.2 的 JSON API 表面（实测过，不是印象）：
 
 | 位置 | 跟 JSON 有关的名字 |
 | --- | --- |
@@ -1600,24 +1674,24 @@ Polars **一件都没有**。
 
 | 数据布局 | 实现 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- | --- |
-| 排序 | DuckDB 表 · 无索引 | 1.20 | 1.00 |
-| 排序 | DuckDB 表 · 有 ART 索引 | **0.93** | **0.86** |
-| 排序 | Polars · 扫 Parquet | 6.19 | 5.90 |
-| 排序 | Polars · 已在内存 | 1.94 | 1.84 |
-| 打乱 | DuckDB 表 · 无索引 | 2.85 | 2.76 |
-| 打乱 | DuckDB 表 · 有 ART 索引 | 0.85 | 0.82 |
-| 打乱 | Polars · 扫 Parquet | 35.83 | 32.88 |
-| 打乱 | Polars · 已在内存 | 2.14 | 1.94 |
+| 排序 | DuckDB 表 · 无索引 | 0.94 | 0.91 |
+| 排序 | DuckDB 表 · 有 ART 索引 | **0.87** | **0.84** |
+| 排序 | Polars · 扫 Parquet | 6.09 | 5.96 |
+| 排序 | Polars · 已在内存 | 2.06 | 1.77 |
+| 打乱 | DuckDB 表 · 无索引 | 3.80 | 3.24 |
+| 打乱 | DuckDB 表 · 有 ART 索引 | 0.90 | 0.86 |
+| 打乱 | Polars · 扫 Parquet | 40.75 | 36.89 |
+| 打乱 | Polars · 已在内存 | 1.87 | 1.69 |
 
 八个变体结果完全一致 ✅。三条结论：
 
-1. **索引的收益，取决于数据排没排序。** 排好序：DuckDB 1.20 ms（无索引）vs 0.93 ms（有索引）—— 没差别，
-   row group 统计已经把范围缩到一组了；打乱后：2.85 ms → 0.85 ms（**3.3×**）—— 这才是索引真正的用武之地。
-2. **排不排序，对 Polars 的影响比 DuckDB 还大**：扫 Parquet 6.19 ms → 35.83 ms（**5.8×**）。
-3. **但 Polars 的慢不是「没索引」的锅**：数据已经在内存里时 Polars 2.14 ms vs DuckDB 0.85 ms ——
+1. **索引的收益，取决于数据排没排序。** 排好序：DuckDB 0.94 ms（无索引）vs 0.87 ms（有索引）—— 没差别，
+   row group 统计已经把范围缩到一组了；打乱后：3.80 ms → 0.90 ms（**4.2×**）—— 这才是索引真正的用武之地。
+2. **排不排序，对 Polars 的影响比 DuckDB 还大**：扫 Parquet 6.09 ms → 40.75 ms（**6.7×**）。
+3. **但 Polars 的慢不是「没索引」的锅**：数据已经在内存里时 Polars 1.87 ms vs DuckDB 0.90 ms ——
    差距在「读 Parquet」这一层，不在「点查」这一层。
 
-所以别拿「DuckDB 有索引、Polars 没有」当结论：排好序时 DuckDB **无索引** 1.20 ms 就已经比 Polars 扫文件 6.19 ms 快 5.2×。
+所以别拿「DuckDB 有索引、Polars 没有」当结论：排好序时 DuckDB **无索引** 0.94 ms 就已经比 Polars 扫文件 6.09 ms 快 6.5×。
 真正的工程动作是**按点查的键排序落盘**，而不是想办法造索引。
 
 **场景 2：索引的适用边界**（实测出来的，不是文档抄的）
@@ -1660,9 +1734,9 @@ EXPLAIN（逻辑计划）        EXPLAIN ANALYZE（实际执行）
 
 | 项 | 数值 |
 | --- | --- |
-| 建索引耗时 | 494 ms |
+| 建索引耗时 | 493 ms |
 | 库文件体积 | 78.5 MB → 117.3 MB（+38.8 MB，+49%） |
-| 插入 50 万行 | 无索引 96 ms vs 有索引 258 ms（**2.7× 慢**） |
+| 插入 50 万行 | 无索引 98 ms vs 有索引 271 ms（**2.8× 慢**） |
 
 索引是**写放大**：每插一行都要维护索引。批量灌数据的场景，正确做法是「先灌完再建索引」，而不是边写边维护。
 
@@ -1670,24 +1744,24 @@ EXPLAIN（逻辑计划）        EXPLAIN ANALYZE（实际执行）
 
 | 写法 | 中位数 (ms) | 最快 (ms) | 命中行数 |
 | --- | --- | --- | --- |
-| 全表过滤 `filter`（1 个键） | 1.83 | 1.74 | 1 |
-| 全表过滤 `is_in`（100 个键） | 8.77 | 6.75 | 100 |
-| 哈希 join semi（100 个键） | 5.29 | 4.99 | 100 |
-| 手工二分（100 个键，含建索引） | 280.59 | 272.36 | 100 |
-| 手工二分（100 个键，复用索引） | 12.96 | 11.61 | 100 |
-| 哈希 join semi（1000 个键） | 5.28 | 4.97 | 1,000 |
-| 全表过滤 `is_in`（1000 个键） | 4.65 | 4.61 | 1,000 |
-| 手工二分（1000 个键，复用索引） | 142.39 | 124.79 | 1,000 |
+| 全表过滤 `filter`（1 个键） | 1.91 | 1.85 | 1 |
+| 全表过滤 `is_in`（100 个键） | 8.27 | 5.99 | 100 |
+| 哈希 join semi（100 个键） | 5.89 | 5.17 | 100 |
+| 手工二分（100 个键，含建索引） | 297.00 | 282.85 | 100 |
+| 手工二分（100 个键，复用索引） | 13.02 | 12.06 | 100 |
+| 哈希 join semi（1000 个键） | 6.29 | 5.88 | 1,000 |
+| 全表过滤 `is_in`（1000 个键） | 4.29 | 3.99 | 1,000 |
+| 手工二分（1000 个键，复用索引） | 178.92 | 126.20 | 1,000 |
 
 八种写法结果一致 ✅。取舍：
 
 - 查 1 个键 → `filter` 最省事。Polars 没有索引可建，别硬造。
 - 查 N 个键 → `is_in` 和哈希 join 一个量级（5~9 ms）—— 都是「把键集做成哈希表 + 扫一遍主键列」，成本大头是那一次扫描。
-- 手工二分 → 查 100 键 13 ms、查 1000 键 142 ms，**随键数线性增长**。原因很直接：
-  `is_in` / join 是 Rust 里向量化的，`search_sorted` 是 Python 循环；而且前面还有一次性建索引的成本（排序 500 万行约 268 ms）。
+- 手工二分 → 查 100 键 13 ms、查 1000 键 179 ms，**随键数线性增长**。原因很直接：
+  `is_in` / join 是 Rust 里向量化的，`search_sorted` 是 Python 循环；而且前面还有一次性建索引的成本（排序 500 万行约 284 ms）。
   👉 所以在 Polars 里手工造索引是**亏的**：要查很多键就直接 join。
 
-顺带一个 Polars 2.1 的坑 —— `is_in` 传什么参数，三种写法结果一样但告警不同：
+顺带一个 Polars 2.2 的坑 —— `is_in` 传什么参数，三种写法结果一样但告警不同：
 
 | 写法 | 命中 | 废弃警告 |
 | --- | --- | --- |
@@ -1789,12 +1863,12 @@ Polars 的 `sum` 明显更准 —— 但**两边都是错的**，Polars 只是�
 
 | 写法 | 求和结果（元） | 耗时 | 保证精确 |
 | --- | --- | --- | --- |
-| Float64（默认） | 99938829.8636 | 0.29 ms | ❌ |
-| Int64 存最小货币单位 | 99938829.8636 | 0.29 ms | ✅ |
-| `pl.Decimal(18,4)` | 99938829.8636 | 5.43 ms | ✅ |
+| Float64（默认） | 99938829.8636 | 0.23 ms | ❌ |
+| Int64 存最小货币单位 | 99938829.8636 | 0.24 ms | ✅ |
+| `pl.Decimal(18,4)` | 99938829.8636 | 5.49 ms | ✅ |
 
-Polars **有** Decimal dtype，聚合、算术、group_by 都支持（很多人以为不支持），代价是慢约 **19×**
-（按表里这两个数算；脚本另用「最快一次」的口径给的是 28.8×）。
+Polars **有** Decimal dtype，聚合、算术、group_by 都支持（很多人以为不支持），代价是慢约 **24×**
+（按表里这两个数算；脚本另用「最快一次」的口径给的是 25.1×）。
 推荐还是 Int64 存最小货币单位：一样精确，聚合更快，和 Arrow / Parquet / 下游系统的兼容性也更好。
 
 **溢出的表现正好相反**：DuckDB 抛 `ConversionException` / `OutOfRangeException`；Polars 的 Float64 静默给 `inf`。
@@ -1901,11 +1975,11 @@ FULL OUTER 的**行内容**其实一致（6 行逐行对得上）：DuckDB 的 `
 
 | 口径 | DuckDB | Polars |
 | --- | --- | --- |
-| 端到端（读 parquet + 连接 + 聚合） | 31.4 ms | 71.6 ms |
-| 内存内（连接 + 聚合） | 8.9 ms | 21.6 ms |
+| 端到端（读 parquet + 连接 + 聚合） | 31.0 ms | 48.3 ms |
+| 内存内（连接 + 聚合） | 8.9 ms | 25.3 ms |
 
-两种口径要分开看：端到端那两行**都**包含读 parquet 的时间，口径一致可以直接比 —— 这一档 DuckDB 更快（约 2.3×）。
-内存内那两行把读 parquet 排除在外，只反映纯连接 + 聚合的成本（DuckDB 走 Arrow 零拷贝注册，Polars 走自己的内存布局）—— 这一档反过来是 Polars 更快（约 2.4×）。
+两种口径要分开看：端到端那两行**都**包含读 parquet 的时间，口径一致可以直接比 —— 这一档 DuckDB 更快（约 1.6×）。
+内存内那两行把读 parquet 排除在外，只反映纯连接 + 聚合的成本（DuckDB 走 Arrow 零拷贝注册，Polars 走自己的内存布局）—— 这一档反过来是 Polars 更快（约 2.8×）。
 
 结果对账 ✅ 一致（4 个 tier；销售额是 Float64，两边累加顺序不同，末位有 1e-6 量级的绝对差、相对误差 ~1e-14 —— 见 `decimal_demo.py`）。
 
@@ -1921,7 +1995,7 @@ FULL OUTER 的**行内容**其实一致（6 行逐行对得上）：DuckDB 的 `
 
 下面所有数字来自 **4 次串行运行**（`--rows 2000000 --repeat 5`，即 200 万行 / 20 万个 key），
 **逐格取中位数** —— 这台机器是共享的，同一格在不同次运行里能差 10% 以上，
-取中位数比挑某一次稳。机器状态：8 核，load1 在 2.7~6.0 之间浮动（最高那次标成「偏高」）。
+取中位数比挑某一次稳。机器状态：8 核，load1 在 2.9~4.3 之间浮动（四次都标成「空闲」）。
 
 ### 1. 倾斜长什么样
 
@@ -1941,14 +2015,14 @@ FULL OUTER 的**行内容**其实一致（6 行逐行对得上）：DuckDB 的 `
 
 | 分布 | DuckDB | Polars | Polars/DuckDB |
 | --- | --- | --- | --- |
-| 均匀 | 31.3 ms | 34.7 ms | 1.11× |
-| 倾斜 10% | 31.9 ms | 33.5 ms | 1.05× |
-| 倾斜 40% | 23.1 ms | 38.6 ms | 1.67× |
+| 均匀 | 34.0 ms | 35.8 ms | 1.05× |
+| 倾斜 10% | 31.0 ms | 36.8 ms | 1.19× |
+| 倾斜 40% | 24.1 ms | 40.2 ms | 1.67× |
 
 **GROUP BY 基本不怕倾斜。** 聚合的代价跟「有多少行」有关，跟「怎么分布」关系不大 ——
 热 key 的行多，只是让一个组变大了，总工作量没变。DuckDB 那边甚至更快
-（31.3 ms → 23.1 ms，0.74×），因为它用 perfect hash + radix 分区把组打散到不同分区，
-热组再大也只压在一个分区上；Polars 也基本持平（34.7 ms → 38.6 ms，1.11×）。
+（34.0 ms → 24.1 ms，0.71×），因为它用 perfect hash + radix 分区把组打散到不同分区，
+热组再大也只压在一个分区上；Polars 也基本持平（35.8 ms → 40.2 ms，1.12×）。
 
 ### 3. JOIN：探针侧倾斜 vs build 侧倾斜
 
@@ -1964,14 +2038,14 @@ JOIN 有两侧，倾斜落在哪一侧，结果完全不一样：
 
 | 场景 | 输出行数 | DuckDB | Polars | Polars/DuckDB |
 | --- | --- | --- | --- | --- |
-| 均匀 | 2,000,000 | 17.8 ms | 17.6 ms | 0.99× |
-| 探针侧倾斜 40% | 2,000,000 | 15.9 ms | 17.8 ms | 1.12× |
-| build 侧：热 key 重复 50 | 21,600,000 | 35.6 ms | 111.9 ms | 3.14× |
-| build 侧：热 key 重复 200 | 81,600,000 | 85.9 ms | 378.8 ms | 4.41× |
+| 均匀 | 2,000,000 | 19.4 ms | 20.5 ms | 1.06× |
+| 探针侧倾斜 40% | 2,000,000 | 19.9 ms | 18.9 ms | 0.95× |
+| build 侧：热 key 重复 50 | 21,600,000 | 35.8 ms | 101.5 ms | 2.84× |
+| build 侧：热 key 重复 200 | 81,600,000 | 92.2 ms | 344.8 ms | 3.74× |
 
 **JOIN 才怕倾斜，而且怕的是 build 侧。** 维度表里热 key 自己重复成串时，
 每次撞上去都要把整串走一遍 —— 这才是性能悬崖。输出行数从 200 万涨到 8160 万，
-DuckDB 慢了 4.8 倍，Polars 慢了 21.5 倍。退化斜率上 DuckDB 明显更平。
+DuckDB 慢了 4.8 倍，Polars 慢了 16.8 倍。退化斜率上 DuckDB 明显更平。
 
 维度表里的重复 key（一个客户多张卡、一个商品多个 SKU）在真实数据里非常常见 ——
 所以「我的 join 怎么这么慢」的答案往往是**右表有重复键**，而不是数据有倾斜。
@@ -1984,7 +2058,7 @@ DuckDB 慢了 4.8 倍，Polars 慢了 21.5 倍。退化斜率上 DuckDB 明显�
 
 | | DuckDB | Polars |
 | --- | --- | --- |
-| 热 key 占 800,000 行（40%） | 4.1 ms | 3.7 ms |
+| 热 key 占 800,000 行（40%） | 4.1 ms | 3.5 ms |
 
 它慢不慢，跟倾斜无关，跟**能不能只读那部分**有关：这条查询注定要读掉四成的数据，
 谁都快不到哪去。倾斜真正的问题是**它把别的查询也拖慢了**（整表扫描时热点行挤在少数分区里），
@@ -2000,8 +2074,8 @@ SQL 层面只有三条路 —— **预聚合**（把热 key 的结果提前算�
 ### 6. 对账：倾斜只改变代价，不改变结果
 
 - GROUP BY 的结果：✅ —— 199502 行 × 3 列全部一致
-- JOIN 的结果：✅ —— DuckDB 9195158.840806592 ~ 9195158.840806670（四次运行略有出入，
-  浮点累加顺序不同）vs Polars 9195158.840806955（四次完全一致）
+- JOIN 的结果：✅ —— DuckDB 9195158.840806523 ~ 9195158.840806726（四次运行略有出入，
+  浮点累加顺序不同）vs Polars 9195158.840806954 ~ 9195158.840806957（四次里三次完全一样）
 
 两个引擎算出来的值必须一模一样。这也是为什么性能差异才值得单独测：
 **结论对了，才轮到比谁快。**
@@ -2046,22 +2120,22 @@ Polars 的 `DataFrame` / `LazyFrame` **没有事务 API** —— 没有 BEGIN / 
 
 | 口径 | 写法 | 耗时 | 文件大小 |
 | --- | --- | --- | --- |
-| 端到端 | DuckDB `COPY (SELECT … FROM read_parquet) TO` | 238.7 ms | 21,069,324 B |
-| 端到端 | Polars `read_parquet + write_parquet` | 112.5 ms | 17,140,018 B |
-| 内存内 | DuckDB `COPY orders_mem TO` | 89.5 ms | 21,068,853 B |
-| 内存内 | Polars `DataFrame.write_parquet` | 68.0 ms | 17,140,018 B |
-| 内存内 | Polars `LazyFrame.sink_parquet` | **64.5 ms** | 17,140,018 B |
+| 端到端 | DuckDB `COPY (SELECT … FROM read_parquet) TO` | 253.6 ms | 21,069,324 B |
+| 端到端 | Polars `read_parquet + write_parquet` | 87.0 ms | 17,140,306 B |
+| 内存内 | DuckDB `COPY orders_mem TO` | 86.4 ms | 21,068,853 B |
+| 内存内 | Polars `DataFrame.write_parquet` | **57.8 ms** | 17,140,306 B |
+| 内存内 | Polars `LazyFrame.sink_parquet` | 58.4 ms | 17,140,306 B |
 
 文件内部结构也不同：
 
 | 文件 | 压缩 | row group 数 | 每组行数 | 大小 |
 | --- | --- | --- | --- | --- |
 | DuckDB COPY | SNAPPY | 9 | 122,880 | 21,068,853 B |
-| Polars write_parquet | ZSTD | 8 | 125,000 | 17,140,018 B |
-| Polars sink_parquet | ZSTD | 8 | 125,000 | 17,140,018 B |
+| Polars write_parquet | ZSTD | 8 | 125,000 | 17,140,306 B |
+| Polars sink_parquet | ZSTD | 8 | 125,000 | 17,140,306 B |
 
 原因很直白：**默认压缩算法不一样** —— DuckDB 默认 SNAPPY，Polars 默认 ZSTD，ZSTD 在这份数据上压得更狠（小 18.6%）。
-内存内纯写这一档 Polars 也更快：68.0 ms vs DuckDB 89.5 ms（1.3×）。
+内存内纯写这一档 Polars 也更快：57.8 ms vs DuckDB 86.4 ms（1.5×）。
 row group 的切法也不同（DuckDB 按 122880 行 = 内部块大小的倍数，Polars 按 125000 行）——
 row group 是并行读的最小单位，切法会影响点查和扫描的并行度。
 要对齐就显式指定：DuckDB `COMPRESSION ZSTD`，Polars `write_parquet(compression='snappy')`。
@@ -2076,14 +2150,14 @@ row group 是并行读的最小单位，切法会影响点查和扫描的并行�
 下面所有数字来自 **4 次串行运行**（`--rows 500000 --repeat 3`），**逐格取中位数** ——
 这台机器是共享的，同一格在不同次运行里能差 10% 以上，取中位数比挑某一次稳。
 （**文件体积是确定性的，4 次跑出来完全一样**；会抖的只有毫秒数。）
-机器状态：8 核，load1 在 2.7~6.3 之间浮动（最高那次标成「偏高」）。产出文件在 `data/compress_demo/` 下。
+机器状态：8 核，load1 在 1.9~3.0 之间浮动（四次都标成「空闲」）。产出文件在 `data/compress_demo/` 下。
 
 ### 1. 默认压缩差多少，取决于数据形态
 
 | 数据形态 | DuckDB 默认 | Polars 默认 | Polars 小 | DuckDB 用的 |
 | --- | --- | --- | --- | --- |
-| 数字为主 | 5,416,283 B | 3,346,571 B | 38.2% | SNAPPY |
-| 长字符串为主 | 8,299,070 B | 2,680,996 B | 67.7% | SNAPPY |
+| 数字为主 | 5,416,283 B | 3,346,619 B | 38.2% | SNAPPY |
+| 长字符串为主 | 8,299,070 B | 2,656,588 B | 68.0% | SNAPPY |
 
 两边用的都是**自己的默认值**：DuckDB = SNAPPY，Polars = ZSTD。差距的大小由数据可压缩性决定 ——
 数字为主的表 SNAPPY 也压得动，ZSTD 再省一点；长字符串为主的表 ZSTD 的优势被放大，
@@ -2103,27 +2177,27 @@ SNAPPY 基本压不动。
 
 | 写的是 | 压缩 | 体积 | 写入 | DuckDB 读 | Polars 读 |
 | --- | --- | --- | --- | --- | --- |
-| DuckDB | snappy | 8,299,070 B | 61.2 ms | 18.6 ms | 12.1 ms |
-| DuckDB | gzip | 4,717,293 B | 330.6 ms | 29.1 ms | 15.5 ms |
-| DuckDB | zstd L1 | 2,431,540 B | 49.0 ms | 21.9 ms | 13.9 ms |
-| DuckDB | zstd L2 | 2,412,942 B | 52.8 ms | 23.3 ms | 14.6 ms |
-| DuckDB | zstd L3 | 2,589,551 B | 55.8 ms | 20.9 ms | 16.7 ms |
-| DuckDB | zstd L6 | 2,119,008 B | 132.0 ms | 22.3 ms | 15.1 ms |
-| DuckDB | zstd L9 | 2,263,512 B | 202.5 ms | 20.9 ms | 13.9 ms |
-| Polars | snappy | 8,406,865 B | 31.7 ms | 18.1 ms | 10.6 ms |
-| Polars | gzip | 4,900,717 B | 140.9 ms | 32.0 ms | 12.4 ms |
-| Polars | zstd L1 | 2,463,849 B | 29.0 ms | 21.4 ms | 15.4 ms |
-| Polars | zstd L2 | 2,509,937 B | 28.7 ms | 21.8 ms | 14.5 ms |
-| Polars | zstd L3 | 2,680,996 B | 33.7 ms | 21.4 ms | 14.7 ms |
-| Polars | zstd L6 | 2,225,417 B | 104.4 ms | 21.2 ms | 12.4 ms |
-| Polars | zstd L9 | 2,233,613 B | 169.9 ms | 21.3 ms | 15.7 ms |
+| DuckDB | snappy | 8,299,070 B | 52.6 ms | 24.0 ms | 13.3 ms |
+| DuckDB | gzip | 4,717,293 B | 323.5 ms | 31.4 ms | 15.9 ms |
+| DuckDB | zstd L1 | 2,431,540 B | 48.9 ms | 21.5 ms | 14.9 ms |
+| DuckDB | zstd L2 | 2,412,942 B | 56.2 ms | 20.9 ms | 14.4 ms |
+| DuckDB | zstd L3 | 2,589,551 B | 56.4 ms | 21.5 ms | 15.0 ms |
+| DuckDB | zstd L6 | 2,119,008 B | 135.3 ms | 21.4 ms | 14.6 ms |
+| DuckDB | zstd L9 | 2,263,512 B | 199.7 ms | 21.6 ms | 14.5 ms |
+| Polars | snappy | 8,397,807 B | 26.1 ms | 20.5 ms | 12.2 ms |
+| Polars | gzip | 4,898,960 B | 135.2 ms | 30.6 ms | 15.9 ms |
+| Polars | zstd L1 | 2,449,130 B | 23.7 ms | 23.6 ms | 12.9 ms |
+| Polars | zstd L2 | 2,480,404 B | 24.1 ms | 21.5 ms | 12.6 ms |
+| Polars | zstd L3 | 2,656,588 B | 29.2 ms | 21.2 ms | 14.1 ms |
+| Polars | zstd L6 | 2,215,208 B | 98.8 ms | 22.4 ms | 13.4 ms |
+| Polars | zstd L9 | 2,233,741 B | 163.9 ms | 21.8 ms | 14.9 ms |
 
 三点结论：
 
-- **gzip 三头都不占优**（DuckDB 侧写的文件）：体积 4,717,293 B、写入 330.6 ms、读回 29.1 ms。
+- **gzip 三头都不占优**（DuckDB 侧写的文件）：体积 4,717,293 B、写入 323.5 ms、读回 31.4 ms。
   只有「对方只认 gzip」这种理由才值得选它。
-- **两个引擎的默认值差距**：DuckDB 的 SNAPPY 是 8,299,070 B / 写入 61.2 ms，
-  Polars 的 ZSTD L3 是 2,680,996 B / 写入 33.7 ms —— 文件小 67.7%，写入还快 1.8×。
+- **两个引擎的默认值差距**：DuckDB 的 SNAPPY 是 8,299,070 B / 写入 52.6 ms，
+  Polars 的 ZSTD L3 是 2,656,588 B / 写入 29.2 ms —— 文件小 68.0%，写入还快 1.8×。
   这是**默认值**的差距，不是算法的差距。要对齐就显式指定：
   DuckDB `COPY … TO … (FORMAT PARQUET, COMPRESSION zstd, COMPRESSION_LEVEL 3)`、
   Polars `write_parquet(compression='zstd', compression_level=3)`。
@@ -2142,27 +2216,27 @@ SNAPPY 基本压不动。
 
 | 级别 | DuckDB | Polars | pyarrow | DuckDB 写入 |
 | --- | --- | --- | --- | --- |
-| 1 | 2,431,540 | 2,463,849 | 2,737,320 | 66.5 ms |
-| 2 | 2,412,942 | 2,509,937 | 2,783,701 | 65.7 ms |
-| 3 | 2,589,551 | 2,680,996 | 2,946,933 | 64.3 ms |
-| 4 | 2,621,143 | 2,703,771 | 2,975,317 | 57.2 ms |
-| 5 | 2,590,921 | 2,811,852 | 3,058,106 | 86.4 ms |
-| 6 | 2,119,008 | 2,225,417 | 2,491,461 | 173.3 ms |
-| 7 | 2,275,242 | 2,240,971 | 2,522,485 | 166.1 ms |
-| 9 | 2,263,512 | 2,233,613 | 2,515,282 | 209.7 ms |
-| 12 | 2,283,269 | 2,245,680 | 2,520,785 | 382.7 ms |
-| 19 | 1,923,787 | 2,014,594 | 2,220,259 | 10896.0 ms |
+| 1 | 2,431,540 | 2,449,130 | 2,737,320 | 66.1 ms |
+| 2 | 2,412,942 | 2,480,404 | 2,783,701 | 68.7 ms |
+| 3 | 2,589,551 | 2,656,588 | 2,946,933 | 67.0 ms |
+| 4 | 2,621,143 | 2,674,127 | 2,975,317 | 69.1 ms |
+| 5 | 2,590,921 | 2,803,723 | 3,058,106 | 78.0 ms |
+| 6 | 2,119,008 | 2,215,208 | 2,491,461 | 142.9 ms |
+| 7 | 2,275,242 | 2,235,243 | 2,522,485 | 179.0 ms |
+| 9 | 2,263,512 | 2,233,741 | 2,515,282 | 219.6 ms |
+| 12 | 2,283,269 | 2,240,641 | 2,520,785 | 402.4 ms |
+| 19 | 1,923,787 | 1,994,429 | 2,220,259 | 11060.0 ms |
 
 | 实现 | 最省的级别 | 最不省的级别 | 最好/最差 |
 | --- | --- | --- | --- |
 | DuckDB | L19 | L4 | 1.36× |
-| Polars | L19 | L5 | 1.40× |
+| Polars | L19 | L5 | 1.41× |
 | pyarrow | L19 | L5 | 1.38× |
 
 **级别和体积不是单调的。** 上表里「升一级反而更小」的地方到处都是：
 
 - DuckDB 从 L1 升到 L2，文件**反而更小**（2,431,540 → 2,412,942 B）
-- Polars 从 L5 升到 L6，文件**反而更小**（2,811,852 → 2,225,417 B）
+- Polars 从 L5 升到 L6，文件**反而更小**（2,803,723 → 2,215,208 B）
 - pyarrow 从 L5 升到 L6，文件**反而更小**（3,058,106 → 2,491,461 B）
 
 三个**互相独立**的实现都出现这种拐点，说明这不是某个引擎的怪癖，
@@ -2170,8 +2244,8 @@ SNAPPY 基本压不动。
 不是同一套策略的强度档位）。
 
 **所以想省空间不能靠「级别调高」去推，得实测** —— 最省的级别落在哪一档是**数据**决定的。
-在这份数据上 DuckDB 最省的是 L19，相比 L1 省 20.9%，代价是写入从 66.5 ms 变成
-10896.0 ms（163.9×）。**省下的那 20% 空间，未必抵得上多花的那十几秒。**
+在这份数据上 DuckDB 最省的是 L19，相比 L1 省 20.9%，代价是写入从 66.1 ms 变成
+11060.0 ms（167.3×）。**省下的那 20% 空间，未必抵得上多花的那十几秒。**
 （换一份数据，最省的级别就会变 —— 这正是「只能实测」的意思。）
 
 ### 4. 编码策略：同一份数据，内部结构不一样
@@ -2207,15 +2281,15 @@ row group 是 parquet 的最小并行单位。它定多大，四件事一起变�
 
 | row group | 体积 | 组数 | DuckDB 全量 | Polars 全量 | 点查（DuckDB / Polars） |
 | --- | --- | --- | --- | --- | --- |
-| 10,000 | 2,618,591 B | 49 | 17.2 ms | 12.0 ms | 2.4 / 1.4 ms |
-| 100,000 | 2,573,514 B | 5 | 21.7 ms | 12.6 ms | 3.2 / 2.5 ms |
-| 500,000 | 2,581,031 B | 1 | 98.1 ms | 51.3 ms | 10.4 / 9.9 ms |
-| 1,000,000 | 2,581,031 B | 1 | 102.6 ms | 49.5 ms | 10.2 / 10.3 ms |
+| 10,000 | 2,618,591 B | 49 | 15.4 ms | 11.8 ms | 2.8 / 1.3 ms |
+| 100,000 | 2,573,514 B | 5 | 21.9 ms | 16.5 ms | 3.5 / 2.7 ms |
+| 500,000 | 2,581,031 B | 1 | 80.0 ms | 37.2 ms | 10.1 / 9.6 ms |
+| 1,000,000 | 2,581,031 B | 1 | 87.8 ms | 36.3 ms | 10.4 / 9.4 ms |
 
 两头都不能走到头：
 
-- 行组**太大**：组数不够，喂不饱多核 → 全量扫描掉下来（17.2 ms → 102.6 ms）；
-  而且点查要解码整个命中的组 → 点查也慢（2.4 ms → 10.4 ms）
+- 行组**太大**：组数不够，喂不饱多核 → 全量扫描掉下来（15.4 ms → 87.8 ms）；
+  而且点查要解码整个命中的组 → 点查也慢（2.8 ms → 10.4 ms）
 - 行组**太小**：组数多到要额外调度，收益递减
 
 文件体积这一项反而是反直觉的：**组越碎，文件略小一点** ——
@@ -2425,12 +2499,12 @@ Polars 的 `+ pl.duration(...)` 是绝对时长、`dt.offset_by(...)` 是日历�
 
 | 写法 | 耗时 |
 | --- | --- |
-| DuckDB（`order_ts` 是 timestamp[ns]） | 29.6 ms |
-| DuckDB（另存一份 timestamp[us] 的 parquet） | **21.3 ms** |
-| Polars（timestamp[ns]） | 20.0 ms |
+| DuckDB（`order_ts` 是 timestamp[ns]） | 29.4 ms |
+| DuckDB（另存一份 timestamp[us] 的 parquet） | **21.1 ms** |
+| Polars（timestamp[ns]） | 19.8 ms |
 
 差在哪：DuckDB 的 `date_trunc` 输出是微秒，作用在 `TIMESTAMP_NS` 列上要先**收窄**；Polars 的 `dt.truncate` 直接在 ns 上做。
-所以 DuckDB 在 ns 上比在 us 上慢的那一截（29.6 → 21.3 ms），就是这个收窄的代价。
+所以 DuckDB 在 ns 上比在 us 上慢的那一截（29.4 → 21.1 ms），就是这个收窄的代价。
 
 口径提醒：Polars 的过滤字面量必须显式 cast 成 ns，否则它会把 ns 列降到 us 再比较，边界行的归属可能变；
 DuckDB 的 `TIMESTAMP '...'` 会自动加宽到 `TIMESTAMP_NS`，没这个问题。
@@ -2463,7 +2537,7 @@ DuckDB 的 `default_null_order = NULLS_LAST`（**升序降序都空最后**）�
 | threads | 结果 |
 | --- | --- |
 | 1 | ✅ 稳定（串行排序，顺序固定） |
-| 2 / 4 / 8 | ❌ **不保证** —— 本次实测每个线程数都跑出了 2 种结果 |
+| 2 / 4 / 8 | ❌ **不保证** —— 5 次重跑实测：2 线程跑出 2 种、4/8 线程跑出 2~3 种（有一次 8 线程反而全一样） |
 
 单线程走串行排序，顺序就是插入顺序；**2 线程起就走并行排序**，合并顺序取决于各线程什么时候把结果交上来 —— 每次都可能不同。
 线程数越多，合并的批次越多，撞出不同顺序的机会也越多 —— 但**多线程不一定每次都不稳**，所以别拿「某次跑出来是稳的」当保证。
@@ -2475,7 +2549,7 @@ DuckDB 的 `preserve_insertion_order` **管不了这个** —— 它管的是表
 
 **4. 后果：LIMIT 会取到不同的行**
 
-百万行表 `ORDER BY k LIMIT 5` 连跑 6 次 → **跑出了多种结果**（本次实测是 4 种）。
+百万行表 `ORDER BY k LIMIT 5` 连跑 6 次 → **跑出了多种结果**（5 次重跑实测 1~4 种，4 次跑出多种，也有一次 6 次全一样）。
 生产里长这样：榜单刷新一次第 10 名换人；翻页时第 21 行永远看不到或者出现两次；「取前 100 条导出」导出的内容每次不一样。
 **两个引擎都不报错** —— 这就是它危险的地方。
 
@@ -2497,8 +2571,14 @@ Polars  → [22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
 
 **7. 性能，以及「排序稳定」的代价**
 
-百万行全排序 DuckDB 21.3 ms / Polars 18.1 ms（`maintain_order=True` 17.6 ms）；
-Top-N 走专门的 top-N 算子（2.1 ms / 2.6 ms），比全排序快得多 —— 「要前 10 条就别全排」两边都成立。
+> 口径：同一份代码连跑 5 遍，下面的数是每格取中位数；倍数按表里显示的数字算。
+
+百万行全排序 DuckDB 20.8 ms / Polars 18.8 ms（`maintain_order=True` 18.2 ms）；
+Top-N 走专门的 top-N 算子（2.2 ms / 1.9 ms），比全排序快得多 —— 「要前 10 条就别全排」两边都成立。
+两边全排序差在 2 ms 以内（20.8 vs 18.8），**这个量级算噪声**；但 Top-N 比全排序快了
+**9.5×（DuckDB）/ 9.9×（Polars）**，那是实打实的算子差别 ——
+DuckDB 的 `EXPLAIN` 里能看到独立的 **Top N** 算子，
+Polars 则把 slice 推进排序算子（计划里是 `SORT BY [slice: (0, 10)]`），**两边都是 top-k，不是排完再切**。
 
 修法只有一个：**排序键要能唯一确定顺序**。
 
@@ -2593,11 +2673,11 @@ Parquet SCAN [/tmp/.../dt=2024-01-02/part-0.parquet]   ← SCAN 里只剩那一�
 
 | | DuckDB | Polars |
 | --- | --- | --- |
-| 200 个小文件 | 8.2 ms | 5.1 ms |
-| 1 个大文件 | 1.4 ms | 1.0 ms |
+| 200 个小文件 | 8.3 ms | 5.0 ms |
+| 1 个大文件 | 1.4 ms | 0.9 ms |
 
-两个引擎都因为「少开 199 个文件」快了一截（DuckDB **5.9×**、Polars **5.1×**）。
-这一档 Polars 快约 1.6×，但绝对时间都在个位数毫秒 —— 数据量再大一些差距就被摊薄，别拿这个当选型依据。
+两个引擎都因为「少开 199 个文件」快了一截（DuckDB **5.9×**、Polars **5.6×**）。
+这一档 Polars 快约 1.7×，但绝对时间都在个位数毫秒 —— 数据量再大一些差距就被摊薄，别拿这个当选型依据。
 **真要提速就合并文件或改用分区表，别指望换个引擎能解决。**
 
 ## 窗口函数
@@ -2648,7 +2728,7 @@ DuckDB 三种 frame 都有；Polars 侧只有 ROWS 口径的表达式。
 | `RANGE` | 按值比（`[当前值-1, 当前值]` 里的所有行） | `[10.0, 170.0, 170.0, 170.0, 170.0, 200.0, 70.0]` |
 | `GROUPS` | 按组数（并列行算一组） | `[10.0, 170.0, 170.0, 170.0, 170.0, 200.0, 110.0]` |
 
-Polars 侧对应的是表达式家族，而不是 frame 子句：
+**Polars 的 DataFrame API 侧**对应的是表达式家族，而不是 frame 子句：
 
 | Polars 表达式 | 对应 SQL |
 | --- | --- |
@@ -2656,6 +2736,50 @@ Polars 侧对应的是表达式家族，而不是 frame 子句：
 | `shift(n).over(...)` | `lag(x, n)` / `lead(x, n)` |
 | `rolling_*(...).over(...)` | `ROWS BETWEEN n PRECEDING AND n FOLLOWING` |
 | RANGE / GROUPS | **没有现成表达式**，得自己拼 |
+
+**但 Polars 的 SQL 方言（`pl.SQLContext`）在 2.2 补上了 RANGE 带数字偏移** ——
+同一份数据、同一个 frame 列表，两边各跑一遍，**16 条里 12 条逐值完全一致**：
+
+| frame | DuckDB | Polars 2.2 |
+| --- | --- | --- |
+| （默认） | ✅ | ✅ 一致 |
+| `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` | ✅ | ✅ 一致 |
+| `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` | ✅ | ✅ 一致 |
+| `GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` | ✅ | ✅ 一致 |
+| `ROWS BETWEEN 1 PRECEDING AND CURRENT ROW` | ✅ | ✅ 一致 |
+| `RANGE BETWEEN 1 PRECEDING AND CURRENT ROW` | ✅ | ✅ **2.2 补上了**（2.1 不支持） |
+| `GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW` | ✅ | ❌ `sum with window frame 'GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW' is not supported` |
+| `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` | ✅ | ❌ `sum with window frame 'ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING' is not supported` |
+| `RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING` | ✅ | ✅ 一致 |
+| `GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING` | ✅ | ❌ 不支持 |
+| `ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING` | ✅ | ❌ 不支持 |
+| `RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING` | ✅ | ✅ 一致 |
+| `ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` | ✅ | ✅ 一致 |
+| `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` | ✅ | ✅ 一致 |
+| `ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING` | ✅ | ✅ 一致 |
+| `RANGE BETWEEN CURRENT ROW AND CURRENT ROW` | ✅ | ✅ 一致 |
+
+规律很干净：
+
+- **RANGE 带数字偏移** —— 2.2 补上了，两边逐值一致；
+- **ROWS 带 FOLLOWING** —— 还是不支持；
+- **GROUPS 带偏移** —— 还是不支持（`UNBOUNDED` 那种可以）。
+
+另外两条硬限制（Polars 侧报错原文）：
+
+```
+RANGE 偏移 + 两个排序键  -> SQLInterfaceError: a RANGE window frame with an offset needs one ORDER BY key
+RANGE + INTERVAL 偏移    -> SQLInterfaceError: a RANGE window frame takes a number offset over a number
+                                        ORDER BY key and an INTERVAL offset over a date or timestamp key
+```
+
+第一条 DuckDB 也是这个限制（两边都报错，只是原文不同）；
+第二条 DuckDB 支持 —— **这条还是两边不一样**。
+
+窗口 `EXCLUDE` 子句（把窗口里的某些行踢掉）**两边都没有**：
+Polars 侧直接 `sql parser error: Expected: ), found: exclude`（解析不过）。
+
+逐条对账见 `src/polars_sql_demo.py` 场景 3。
 
 ### 3. 时间滑动窗口（RANGE + INTERVAL）
 
@@ -2801,6 +2925,15 @@ frame 偏移跟着列的类型走 —— **同一个 2.5，写成 DOUBLE 列窗�
 Polars 侧 RANGE 的配方：先 `group_by(分区, 排序键)` 把并列行合成一组 → 对组求和 → 逐组累计 → 贴回原始行。
 同一组里的值相等，累计点落在哪一行都一样。代价是多一次聚合 + 一次 join；DuckDB 的 RANGE 是一等公民，不用绕。
 
+**但 2.2 的 Polars SQL 里可以直接写 RANGE 了** —— 不用绕：
+`RANGE BETWEEN 1 PRECEDING AND CURRENT ROW` 这类带数字偏移的 frame，
+2.1 报 `sum with window frame 'RANGE BETWEEN 1 PRECEDING AND CURRENT ROW' is not supported`，
+2.2 **跟 DuckDB 逐值一致**（16 条 frame 里 12 条一致，完整的表见上一节 §2）。
+
+要注意这是**两套 API 的差别**：DataFrame API 侧仍然没有现成的 RANGE 表达式，
+得按上面那个配方手拼；SQL 方言侧 2.2 直接能写 —— 但
+`ROWS` 带 FOLLOWING、`GROUPS` 带偏移、`RANGE` 带 `INTERVAL` 偏移**仍然不行**。
+
 另外：Polars 的 `over(..., order_by=...)` **不写 `order_by` 时窗口内顺序未定义**，
 累计类表达式（`cum_sum`）会直接算错，且不报错。
 
@@ -2809,8 +2942,9 @@ Polars 侧 RANGE 的配方：先 `group_by(分区, 排序键)` 把并列行合�
 DuckDB 的 `WINDOW w AS (PARTITION BY g ORDER BY x, ord)` 把「分区 + 排序」命名一次，
 后面 `sum(v) OVER w`、`rank() OVER w` 反复引用，共用一套 frame，口径改一处就够。
 
-Polars 没有命名窗口 —— 想共用就得把 `over('g', order_by=[...])` 抄两遍，
+Polars 的 **DataFrame API 没有命名窗口** —— 想共用就得把 `over('g', order_by=[...])` 抄两遍，
 改口径时很容易只改一处，然后两边悄悄对不上了。
+（**Polars 的 SQL 方言有**：`WINDOW w AS (ORDER BY x)` + `OVER w` 一直都能写，2.1 2.2 都一样。）
 
 **这个场景里累计和对上了、名次没对上**，原因是并列口径：
 
@@ -2874,23 +3008,23 @@ Polars shift(1) 不加 over： [None, 1, 2, 2, 3, 2, 2]
 
 | 窗口宽度 | DuckDB ROWS | DuckDB RANGE（单位是**天**） | Polars `rolling_mean` |
 | --- | --- | --- | --- |
-| 10 | 57.4 ms | 109.9 ms | 15.4 ms |
-| 100 | 59.4 ms | 571.9 ms | 20.8 ms |
-| 1000 | 64.3 ms | 1255.2 ms | 20.2 ms |
+| 10 | 60.9 ms | 117.9 ms | 16.8 ms |
+| 100 | 64.4 ms | 565.2 ms | 19.2 ms |
+| 1000 | 69.5 ms | 1272.4 ms | 19.1 ms |
 
-窗口宽 100 倍（10 → 1000）之后：**DuckDB ROWS 只慢了 1.12×**、**Polars 只慢了 1.31×**，
-而 **DuckDB RANGE 慢了 11.42×**。
+窗口宽 100 倍（10 → 1000）之后：**DuckDB ROWS 只慢了 1.14×**、**Polars 只慢了 1.14×**，
+而 **DuckDB RANGE 慢了 10.79×**。
 
 - ROWS 窗口**不随宽度线性变慢**：朴素实现每行都要把窗口里的值重新加一遍（O(n×w)），
   DuckDB 对滑动窗口做了优化，代价主要花在排序和物化上，不是乘窗口宽度。Polars 同理。
 - RANGE 是另一个口径 —— 它的宽度单位是**天**：表里只有 365 个不同日期，
-  宽度 1000 天时窗口已经覆盖整张表，于是每一行都要扫全表，慢了 11.42× 很正常。
+  宽度 1000 天时窗口已经覆盖整张表，于是每一行都要扫全表，慢了 10.79× 很正常。
   拿 RANGE 的数字去和 ROWS 比大小没有意义 —— 两边窗口里装的行数根本不是一回事。
 - DuckDB 的窗口要自己排 `ORDER BY` 的键，Polars 的 `rolling_*` 走物理序不排 ——
   DuckDB 这边多付了一份排序钱（Polars 侧已预先按 `ts` 排好）。
 
 口径：输入已物化（Parquet 落盘、DuckDB 建表、Polars 读进内存），计时的只有「窗口计算」这一段；
-同一宽度下三个实现**交错**跑，各 5 轮取中位数。机器状态：8 核，load1 = 3.9。
+同一宽度下三个实现**交错**跑，各 5 轮取中位数。机器状态：8 核，load1 = 3.6。
 DuckDB ROWS 和 Polars `rolling_mean` 都是「最近 N **行**」口径，可以直接比；DuckDB RANGE 是「最近 N **天**」，单列出来。
 
 ### 11. 窗口函数的代价
@@ -2899,12 +3033,12 @@ DuckDB ROWS 和 Polars `rolling_mean` 都是「最近 N **行**」口径，可�
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB | 99.8 | 90.7 |
-| Polars | **38.3** | 37.3 |
+| DuckDB | 107.3 | 91.9 |
+| Polars | **35.8** | 27.9 |
 
-Polars 快 **2.61×**。口径：输入已物化（Parquet 落盘、DuckDB 建表、Polars 读进内存），
+Polars 快 **3.00×**（107.3 / 35.8）。口径：输入已物化（Parquet 落盘、DuckDB 建表、Polars 读进内存），
 计时的只有「窗口计算 + 结果物化」这一段；两边**交错**跑 5 轮（避免「谁先跑谁吃亏」）。
-机器状态：8 核，load1 = 4.9。
+机器状态：8 核，load1 = 4.3。
 窗口函数贵的主因是排序：分区越大，要排的键越多。
 
 ## 聚合函数语义
@@ -3014,18 +3148,46 @@ Polars 的 `entropy([1,1,1,1])` = 1.386294（常数列的香农熵应该是 **0*
 协方差要当心：Polars 的 `pl.cov` 是**总体**口径（对上 DuckDB 的 `covar_pop`），样本口径得自己乘 `n/(n-1)`。
 DuckDB 独有 `regr_*` 这一整族回归统计，Polars 侧没有现成函数。
 
-### 7. 聚合的代价
+### 7. Polars 2.2 把三处「静默」变成了「报错」
+
+从 2.1 升到 2.2，有三个地方**从「给你一个值」变成「抛异常」** —— 代码不会算错，
+但会**当场崩**。这三处都不是聚合独有的，是同一个方向上的收紧：
+
+| 写法 | Polars 2.1 | Polars 2.2 |
+| --- | --- | --- |
+| `pl.col("s").mean()`（`s` 是字符串列） | **静默返回 `None`** | ❌ `InvalidOperationError: mean operation not supported for dtype str` |
+| `pl.col("s").median()`（同上） | **静默返回 `None`** | ❌ `InvalidOperationError: median operation not supported for dtype str` |
+| `pl.col("a").head(pl.col("b"))`（拿列当标量参数） | ❌ `ComputeError: invalid argument to slice; …` | ❌ **`ShapeError`**: `'length' must be a scalar value in 'slice'; …` |
+| `pl.from_dicts([{"a":1},{"a":2,"b":3}], infer_schema_length=1)` | **静默丢掉那个多出来的键**（列只剩 `['a']`） | ❌ `ComputeError: extra key in dict 1: "b", consider increasing infer_schema_length, or manually specifying the full schema to ignore extra keys` |
+
+两条要注意的：
+
+1. **第一行是最阴的**：`mean()` 对字符串列返回 `None`，看起来像「这一列没有可平均的值」，
+   实际上列里全是字符串 —— **数据读错了，但结果长得像正常的空值**。
+   2.2 改成报错，等于把这个坑暴露出来了。
+2. **第三行的异常类型变了**：`ComputeError` 和 `ShapeError` 在 Polars 里是**兄弟类**，
+   不是父子 —— 只写 `except ComputeError:` 的代码会**漏接** `ShapeError`，异常直接往上抛。
+   要接就接 `PolarsError`。
+
+对照一下**没有变**的（免得白查）：
+
+| 写法 | 2.1 | 2.2 |
+| --- | --- | --- |
+| `pl.col("s").quantile(0.5)`（字符串列） | ❌ `InvalidOperationError` | ❌ `InvalidOperationError`（一样） |
+| `pl.col("d").sum()`（`Date` / `Datetime` 列） | ❌ `InvalidOperationError` | ❌ `InvalidOperationError`（一样） |
+
+### 8. 聚合的代价
 
 100 万行，两边做同一件事（count/sum/avg/中位数）：
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB | **16.0** | 12.9 |
-| Polars | 24.1 | 21.4 |
+| DuckDB | **18.4** | 12.8 |
+| Polars | 24.9 | 22.2 |
 
-DuckDB 快约 **1.51×**（16.0 / 24.1）。口径：输入已物化，计时的只有「分组聚合 + 结果物化」；
+DuckDB 快约 **1.35×**（24.9 / 18.4）。口径：输入已物化，计时的只有「分组聚合 + 结果物化」；
 中位数的插值口径按上面的结论调成一致。
-机器状态：8 核，load1 = 4.9（偏高，测量结果会偏保守）。
+机器状态：8 核，load1 = 4.3（空闲）。
 
 ## 集合运算与去重
 
@@ -3120,12 +3282,12 @@ DuckDB 侧对应写法是 `GROUP BY k` + `min()/max()`，或者窗口函数 `row
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB `EXCEPT` | 52.2 | 37.5 |
-| Polars anti join | **45.0** | 39.4 |
+| DuckDB `EXCEPT` | 42.9 | 39.1 |
+| Polars anti join | **30.3** | 21.7 |
 
-Polars 快 **1.16×**。口径：输入已物化，计时的只有「集合运算 + 结果物化」。
+Polars 快 **1.66×**。口径：输入已物化，计时的只有「集合运算 + 结果物化」。
 注意 `EXCEPT` 内部要去重，而 anti join 不用 —— 两边干的活并不完全一样。
-机器状态：8 核，load1 = 4.6。
+机器状态：8 核，load1 = 4.3。
 
 ## 正则与字符串
 
@@ -3173,7 +3335,7 @@ Polars `str.extract_all` → `[['1','2','3']]`（**列表列**，多包了一层
 | Polars `str.contains`（子串） | True | True |
 | Polars `str.contains("^…$")` | True | **False** |
 
-**Polars 2.1 没有 `str.fullmatch`**（`hasattr` 实测 `False`）—— 整串匹配只能自己加 `^` 和 `$` 锚定。
+**Polars 2.2 没有 `str.fullmatch`**（`hasattr` 实测 `False`）—— 整串匹配只能自己加 `^` 和 `$` 锚定。
 DuckDB 没有 `regexp_contains` 这种「只判断不返回」的名字，用 `regexp_matches`（部分）或 `regexp_full_match`（整串）。
 
 ### 4. 替换：只换第一个，还是全换
@@ -3221,9 +3383,15 @@ DuckDB 是两个函数分开（`replace` / `regexp_replace`），Polars 是**一
 | DuckDB `strpos('ORD-2024-001','2024')` | `5`（字面量，**1 起数**） |
 | DuckDB `strpos('ORD-2024-001','[0-9]{4}')` | `0`（字面量找 `'[0-9]{4}'`，找不到） |
 | DuckDB `regexp_instr` | **不存在**（`CatalogException`） |
-| Polars `str.find('[0-9]{4}')` | `4`（**字节偏移，0 起数**） |
+| Polars `str.find('[0-9]{4}')` | `4`（**字符偏移，0 起数**）—— 2.2 改的，见下 |
 
-DuckDB 没有正则版的位置查找；Polars 的 `str.find` 走正则但返回字节偏移。差的不只是 1，中文场景还差一个字节/字符。
+DuckDB 没有正则版的位置查找；Polars 的 `str.find` 走正则。
+
+> ⚠️ **Polars 2.2 把 `str.find` 的偏移口径从「字节」改成了「字符」**（2.1 给的是字节偏移）。
+> 同一段文本 `'ORD-2024-001'` 两边都是 4（全是 ASCII，看不出来），
+> 但中文上就差开了 —— 见第 7 节。
+> 这个变更跟 DuckDB 的 `strpos` 是**同一个方向**（都按字符），
+> 只差 1 起 / 0 起这个基准。
 
 ### 6. LIKE：通配符与转义
 
@@ -3251,12 +3419,26 @@ DuckDB `length()` / `strlen()` 与 Polars `str.len_chars()` / `str.len_bytes()` 
 
 一个 Emoji 在字符口径下算 1 个字符、UTF-8 下算 4 个字节；Python 自己的 `len()` 也是字符数。
 
-**但位置口径不一样（这条最容易错）**：
+**位置口径在 2.2 之后对齐了（这条以前最容易错）**：
 
-| 写法 | 结果 |
-| --- | --- |
-| DuckDB `strpos('订单1','1')` | `3`（第几个**字符**，1 起数） |
-| Polars `str.find('1')` | `6`（第几个**字节**，0 起数） |
+| 写法 | Polars 2.1 | Polars 2.2 | DuckDB |
+| --- | --- | --- | --- |
+| DuckDB `strpos('订单1','1')` | —— | —— | `3`（第几个**字符**，1 起数） |
+| Polars `str.find('1')` | `6`（第几个**字节**） | `2`（第几个**字符**，0 起数） | —— |
+
+→ **Polars 2.2 把 `str.find` 从字节偏移改成了字符偏移**，跟 DuckDB 的 `strpos`
+对齐了，只差 1 起 / 0 起这个基准。
+
+对照一下同一段文本的两种口径（`'订单1'`）：
+
+```
+字节偏移 = 6   （'订' 占 3 字节，'单' 占 3 字节）
+字符偏移 = 2
+```
+
+**如果你的代码是按 2.1 的字节偏移写的，升级到 2.2 会静默算错位置** ——
+不报错，只是数字变了。这个 demo（`regex_demo.py`）把两边的口径并排打出来，
+就是为了让这件事在升级前后都能一眼看见。
 
 切片两边倒是都按字符：`substr('订单😀', 2, 2)` 与 `str.slice(1, 3)` 都得到 `'单😀'`。
 
@@ -3266,11 +3448,11 @@ DuckDB `length()` / `strlen()` 与 Polars `str.len_chars()` / `str.len_bytes()` 
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB | 46.0 | 43.7 |
-| Polars | **27.2** | 27.0 |
+| DuckDB | 46.9 | 45.1 |
+| Polars | **27.0** | 26.8 |
 
-Polars 快 **1.69×**。口径：输入已物化，计时的只有「正则提取 + 结果物化」。
-机器状态：8 核，load1 = 4.6。
+Polars 快 **1.74×**（46.9 / 27.0）。口径：输入已物化，计时的只有「正则提取 + 结果物化」。
+机器状态：8 核，load1 = 4.0。
 
 ## 增删改（DML）
 
@@ -3299,18 +3481,39 @@ Polars 侧的 `DataFrame.update` 存在，但 docstring 里写着 **unstable**�
 DuckDB 那边不会出现这种行数变化：`UPDATE` 只改已有的行，不会复制行；想插新行必须走 `INSERT`，
 主键冲突会被约束直接拒掉（`Constraint Error: Duplicate key "id: 3" violates primary key constraint.`）。
 
-### 3. DELETE 和 INSERT：SQL 有语句，Polars 得拼
+### 3. DELETE 和 INSERT：DataFrame API 得拼，SQL 方言 2.2 起直接能写
 
 | 引擎 | 写法 | 结果 |
 | --- | --- | --- |
 | DuckDB | `DELETE FROM sales WHERE id=3` | 剩 id 1,2,4 |
 | DuckDB | `INSERT INTO sales VALUES (...)` | 插回 4 行 |
-| Polars | `join(how="anti")` | 剩 id 1,2,4 |
-| Polars | `concat` | 插后 5 行 |
+| Polars（DataFrame API） | `join(how="anti")` | 剩 id 1,2,4 |
+| Polars（DataFrame API） | `concat` | 插后 5 行 |
+| Polars 2.2（`SQLContext`） | `DELETE FROM sales WHERE id = 3` | ✅ 能跑，context 里那张表**真被改了** |
+| Polars 2.2（`SQLContext`） | `INSERT INTO sales VALUES (...)` | ✅ 能跑 |
+
+> **2.2 起 Polars 的 `pl.SQLContext` 里有了 DELETE / INSERT / UPDATE** ——
+> 2.1 这类语句一律 `SQLInterfaceError: statement type is not supported`。
+> 但它是**「无约束、无事务」的改表**：
+
+> | DuckDB 有 | Polars 2.2 的 SQLContext |
+> | --- | --- |
+> | 主键约束（插重复 id 报 `ConstraintException`） | ❌ **插重复 id 不报错**，静默多一行 |
+> | 事务（`BEGIN` / `COMMIT` / `ROLLBACK`） | ❌ `there are no transactions, and each statement applies as it runs` |
+> | `INSERT ... RETURNING` | ❌ 不支持 |
+> | `INSERT ... ON CONFLICT` | ❌ 不支持 |
+> | `UPDATE ... FROM` | ❌ 不支持 |
+> | `DELETE FROM (子查询)` | ❌ `DELETE requires a registered table` |
+
+> 逐条对账见 `src/polars_sql_demo.py`。
+> 结论：**「能改表」不等于「DuckDB 那套 DML」** —— 拿来跑分析没问题，
+> 拿来当数据库写，还是 DuckDB 稳。
 
 两边的结构要求也一致：Polars `concat` 要求列完全一致（名字和类型都要一致），
 否则报 `ShapeError: unable to append to a DataFrame of width 3 with a DataFrame of width 2`；
 DuckDB 的 `INSERT` 报 `Binder Error: table "sales" has 3 columns but 1 values were supplied`。
+Polars 2.2 的 `SQLContext` 里 `INSERT` 也一样：**列数对不上直接报错** ——
+`SQLInterfaceError: INSERT writes 2 columns of table 't', but the query gives 1`。
 
 ### 4. upsert：ON CONFLICT DO UPDATE vs 手工拼
 
@@ -3330,7 +3533,8 @@ DuckDB 的 `INSERT` 报 `Binder Error: table "sales" has 3 columns but 1 values 
 
 DuckDB 还有一条 Polars 完全没有的路：`UPDATE ... FROM`（拿另一张表来改），
 实测 `UPDATE u ... FROM adj` 得到 `[(1,110.0),(2,200.0),(3,600.0),(4,400.0)]`。
-Polars 侧只能自己 join 出要改的行再 update。
+Polars 侧只能自己 join 出要改的行再 update ——
+**2.2 的 SQL 方言也不行**，它报 `UPDATE does not support the FROM clause`。
 
 ### 5. UPDATE 里的子查询：按更新前的快照算一次
 
@@ -3343,7 +3547,10 @@ Polars 侧只能自己 join 出要改的行再 update。
 
 这是「**Halloween 问题**」：经典的 `UPDATE ... SET x = x + (SELECT sum(x) ...)` 会因为边算边改而算错。
 DuckDB 在这里按更新前的快照算一次，所以结果是对的。
-Polars 侧没有 UPDATE 语句，等价写法是纯表达式，天然没有这个问题：`(s + s.sum()).sum()` = 499999500。
+Polars 的 **DataFrame API 侧**没有 UPDATE 语句，等价写法是纯表达式，
+天然没有这个问题：`(s + s.sum()).sum()` = 499999500。
+（**2.2 的 SQL 方言侧有了 UPDATE**，但那是另一套东西 —— 没有约束、没有事务，
+逐条对账见 `src/polars_sql_demo.py`。）
 
 ### 6. RETURNING 和事务
 
@@ -3388,8 +3595,8 @@ Polars 侧结论不一样：行序是数据的一部分，但要小心哪些算�
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB `UPDATE` | 8.0 | 6.4 |
-| Polars 表达式 | **3.9** | 3.3 |
+| DuckDB `UPDATE` | 15.6 | 10.7 |
+| Polars 表达式 | **4.4** | 3.8 |
 
 **这两个数字不能直接比大小**：
 
@@ -3643,17 +3850,17 @@ Polars 侧：手工复刻是**三步**（`update` → `anti join` → `concat`�
 ### 9. 代价：一条语句和一次调用，各要多久
 
 目标表 200,000 行 / 源表 200,000 行（一半命中、一半是新键），
-重复 5 次，**串行**跑（8 核共享开发机，load1 = 4.4）。
+重复 5 次，**串行**跑（8 核共享开发机，load1 = 1.9）。
 
 每次测之前都把目标表**恢复成合并前的状态**（恢复动作不计时）——
 不然第二轮 MERGE 就没东西可插了，每轮测的就不是同一件事。
 
 | 写法 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB `MERGE INTO`（一条语句） | 22.9 | 21.4 |
-| DuckDB `UPDATE ... FROM` + `INSERT`（两条语句） | 24.6 | 22.9 |
-| Polars `update(how='full')`（一次调用） | 20.1 | 17.1 |
-| Polars 手工三步（`update` + `anti join` + `concat`） | **6.1** | **5.9** |
+| DuckDB `MERGE INTO`（一条语句） | 25.7 | 23.5 |
+| DuckDB `UPDATE ... FROM` + `INSERT`（两条语句） | 23.6 | 22.8 |
+| Polars `update(how='full')`（一次调用） | 20.9 | 18.1 |
+| Polars 手工三步（`update` + `anti join` + `concat`） | **6.8** | **6.2** |
 
 先对账 —— 代价只有在「算的是同一件事」时才有意义：
 
@@ -3743,17 +3950,17 @@ DuckDB 的不敏感只针对**标识符**（表名、列名），字符串常量
 
 | 操作 | 中位数 (ms) |
 | --- | --- |
-| DuckDB `ALTER ADD COLUMN` | 5.05 |
-| DuckDB `ALTER DROP COLUMN` | **0.50** |
-| DuckDB `ALTER COLUMN TYPE` | 5.14 |
+| DuckDB `ALTER ADD COLUMN` | 4.82 |
+| DuckDB `ALTER DROP COLUMN` | **0.53** |
+| DuckDB `ALTER COLUMN TYPE` | 4.80 |
 | Polars 加常量列 `pl.lit` | **0.15** |
-| Polars 加计算列 `v*2` | 1.20 |
-| Polars `cast` 一列 | 0.09 |
+| Polars 加计算列 `v*2` | 1.04 |
+| Polars `cast` 一列 | 0.11 |
 | Polars `drop` 一列 | 0.11 |
 
-机器状态：8 核，load1 = 4.6。
+机器状态：8 核，load1 = 4.0。
 
-Polars 加常量列比加计算列快 **8.0×**（1.20 / 0.15），因为 `pl.lit` 是**广播**，底层只存一个标量。
+Polars 加常量列比加计算列快 **6.9×**（1.04 / 0.15），因为 `pl.lit` 是**广播**，底层只存一个标量。
 
 **这两组数字量的不是同一件事**：DuckDB 量的是「持久化改表」（要写元数据、写 WAL，改类型还要重写整列），
 Polars 量的是「内存里造一个新表」（不落盘）。
@@ -3867,19 +4074,19 @@ Date 列上截断，返回类型还不一样：
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB | **12.2** | 8.9 |
-| Polars | 21.0 | 20.3 |
+| DuckDB | **12.5** | 9.1 |
+| Polars | 22.9 | 19.4 |
 
-DuckDB 快约 **1.7×**（DuckDB / Polars = 0.58×）。
+DuckDB 快约 **2.2×**（DuckDB / Polars = 0.45×）。
 
 **生成 100 万个小时点的时间轴**
 
 | 引擎 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB `generate_series` | 16.6 | 16.5 |
-| Polars `datetime_range` | **4.0** | 3.9 |
+| DuckDB `generate_series` | 16.6 | 16.3 |
+| Polars `datetime_range` | **3.8** | 3.7 |
 
-Polars 快 **4.12×**（16.6 / 4.0）。口径：输入已物化，计时的只有「按天聚合 + 结果物化」和「生成时间轴」。
+Polars 快 **4.34×**（16.5 / 3.8）。口径：输入已物化，计时的只有「按天聚合 + 结果物化」和「生成时间轴」。
 注意 DuckDB 的 `generate_series` 是**列表函数**，聚合时还得再 `unnest` 一次，
 这里为了两边做同一件事，用 `count(*)` 只测生成本身的成本。
 
@@ -4072,7 +4279,7 @@ SELECT t, sum(v) OVER (ORDER BY t
 
 ### 7. 滚动窗口：Polars 没有 `by=`，边界行也给得不一样
 
-Polars 2.1 的 `rolling_mean` 签名：
+Polars 2.2 的 `rolling_mean` 签名：
 
 ```
 rolling_mean(window_size, weights=None, *, min_samples=None, center=False)
@@ -4146,38 +4353,38 @@ DuckDB：`❌ Catalog Error: Scalar Function with name ewm_mean does not exist!`
 
 | 实现 | 桶数 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- | --- |
-| DuckDB `time_bucket` | 1667 | 8.0 | 7.8 |
-| Polars `group_by_dynamic` | 1667 | **1.8** | 1.6 |
+| DuckDB `time_bucket` | 1667 | 8.2 | 7.8 |
+| Polars `group_by_dynamic` | 1667 | **2.3** | 1.8 |
 
 → 桶数一致（1667 vs 1667）—— 分桶结果本身没有差异，同样的时间戳切出同样的桶。
-→ 这一档 **Polars 更快**（1.8 ms vs 8.0 ms，Polars 是 DuckDB 的 0.22×）。
+→ 这一档 **Polars 更快**（1.9 ms vs 8.3 ms，Polars 是 DuckDB 的 0.23×）。
 
 **大规模（1,000,000 行）**
 
 | 实现 | 桶数 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- | --- |
-| DuckDB `time_bucket` | 16667 | 29.2 | 25.9 |
-| Polars `group_by_dynamic` | 16667 | **15.0** | 14.8 |
+| DuckDB `time_bucket` | 16667 | 29.3 | 25.1 |
+| Polars `group_by_dynamic` | 16667 | **15.1** | 14.8 |
 
 → 桶数一致（16667 vs 16667）。
-→ 这一档还是 **Polars 更快**（15.0 ms vs 29.2 ms，Polars 是 DuckDB 的 0.51×）。
+→ 这一档还是 **Polars 更快**（15.0 ms vs 27.3 ms，Polars 是 DuckDB 的 0.55×）。
 
 但快慢这件事得拆开看 —— 把两边各自拆成几步（大规模）：
 
 | 步骤 | 中位数 (ms) |
 | --- | --- |
-| DuckDB `count(*)`（全表，不分桶） | 0.58 |
-| DuckDB 只算 `time_bucket`，不聚合 | 0.96 |
-| DuckDB `time_bucket` + `GROUP BY` + `sum` | 29.05 |
-| Polars 只 `sort`，不分桶 | 8.69 |
-| Polars `group_by_dynamic` + `agg` | 14.29 |
+| DuckDB `count(*)`（全表，不分桶） | 0.59 |
+| DuckDB 只算 `time_bucket`，不聚合 | 0.94 |
+| DuckDB `time_bucket` + `GROUP BY` + `sum` | 25.18 |
+| Polars 只 `sort`，不分桶 | 7.91 |
+| Polars `group_by_dynamic` + `agg` | 14.64 |
 
 → DuckDB 那一侧：**切桶这一步几乎不花时间**
-（`count(*)` 0.58 ms → 只算 `time_bucket` 0.96 ms），
-大头在后面的哈希聚合：`time_bucket` + `GROUP BY` + `sum` 29.05 ms，
-是「只算 `time_bucket`」的 **30.2×**。
+（`count(*)` 0.62 ms → 只算 `time_bucket` 1.05 ms），
+大头在后面的哈希聚合：`time_bucket` + `GROUP BY` + `sum` 26.58 ms，
+是「只算 `time_bucket`」的 **25.3×**。
 → Polars 那一侧：`group_by_dynamic` 要求输入**已排序**，
-光 `sort` 就 8.69 ms —— 占它整个 `group_by_dynamic` + `agg`（14.29 ms）的 **61%**。
+光 `sort` 就 9.37 ms —— 占它整个 `group_by_dynamic` + `agg`（14.54 ms）的 **64%**。
 
 → 也就是说：**这里比的不是「谁的分桶算法更聪明」，
 是「谁把切分、排序、聚合合成了更少的步数」**。
@@ -4233,15 +4440,15 @@ HLL 是概率结构，**没有「只多不少」的保证** —— 别指望近�
 | 分位 | 精确值 | DuckDB 近似 | Polars 近似 |
 | --- | --- | --- | --- |
 | 0.01 | 10000.0 | 9999 | 9997 |
-| 0.1 | 99999.9 | 100000 | 100328 |
-| 0.5 | 499999.5 | 498596 | 500215 |
-| 0.9 | 899999.1 | 900114 | 899993 |
+| 0.1 | 99999.9 | 100000 | 100068 |
+| 0.5 | 499999.5 | 504556 | 499854 |
+| 0.9 | 899999.1 | 899301 | 899978 |
 | 0.99 | 989999.0 | 990000 | 989998 |
 
 近似分位数返回的是一个**具体的值**，但这个值可能不在原始数据里
 （DuckDB 的 t-digest 会插值，Polars 的 KLL 返回采样出来的原值）。
 
-这一轮的分位数最大误差（取绝对值）：DuckDB **0.28%**，Polars **0.33%**；
+这一轮的分位数最大误差（取绝对值）：DuckDB **0.91%**，Polars **0.07%**；
 同一批数据上 distinct 计数的最大误差（绝对值）是 **1.77%**。
 
 **sketch 是随机的**：同一个查询连跑两次，数字也会变。
@@ -4268,12 +4475,12 @@ Polars 没有 `histogram` 函数，但 `value_counts` + `group_by` 一样能用�
 
 | 实现 | 中位数 (ms) | 结果 | 误差 |
 | --- | --- | --- | --- |
-| DuckDB `count(DISTINCT)` | 50.8 | 2,500,000 | +0.00% |
-| DuckDB `approx_count_distinct` | **4.2** | 2,416,105 | **-3.36%** |
-| Polars `n_unique()` | 51.7 | 2,500,000 | +0.00% |
-| Polars `approx_n_unique()` | 28.7 | 2,518,495 | +0.74% |
+| DuckDB `count(DISTINCT)` | 60.0 | 2,500,000 | +0.00% |
+| DuckDB `approx_count_distinct` | **5.7** | 2,416,105 | **-3.36%** |
+| Polars `n_unique()` | 52.9 | 2,500,000 | +0.00% |
+| Polars `approx_n_unique()` | 16.3 | 2,518,495 | +0.74% |
 
-DuckDB 的近似计数比精确快约 **12.1×**（50.8 / 4.2），Polars 的快约 **1.8×**（51.7 / 28.7）。
+DuckDB 的近似计数比精确快约 **10.1×**（50.5 / 5.0），Polars 的快约 **3.3×**（53.6 / 16.3）。
 
 - 精确计数的成本随**基数**（不是行数）增长，内存放不下就得退化。
 - 近似计数是常数内存，代价是答案有误差。
@@ -4382,10 +4589,10 @@ Polars **没有**同名函数。最接近的是 `cast(pl.Int64)`（**向零**截
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果 |
 | --- | --- | --- | --- |
-| DuckDB `sum(v)` | 1.7 | 1.6 | 1,000,001,983,749 |
-| DuckDB `sum(v % 7)` | 2.8 | 2.2 | 5,999,986 |
-| Polars `sum(v)` | 0.8 | 0.7 | 1,000,001,983,749 |
-| Polars `(v % 7).sum()` | 7.9 | 7.6 | 5,999,986 |
+| DuckDB `sum(v)` | 1.5 | 1.4 | 1,000,001,983,749 |
+| DuckDB `sum(v % 7)` | 2.2 | 2.1 | 5,999,986 |
+| Polars `sum(v)` | 0.8 | 0.8 | 1,000,001,983,749 |
+| Polars `(v % 7).sum()` | 6.9 | 6.9 | 5,999,986 |
 
 
 口径：输入已物化成 parquet，两边读的是同一份数据；计时的只有「对这一列做一次聚合并求和」
@@ -4401,8 +4608,13 @@ Polars **没有**同名函数。最接近的是 `cast(pl.Int64)`（**向零**截
 
 ## 多维聚合：GROUPING SETS / ROLLUP / CUBE
 
-`src/groupsets_demo.py`。DuckDB 原生支持多维小计，**Polars 完全没有** ——
+`src/groupsets_demo.py`。DuckDB 原生支持多维小计；**Polars 的 DataFrame API 完全没有** ——
 `group_by` 只有一层，想要「明细 + 小计 + 总计」得自己拼。
+
+> 但别急着下结论：**Polars 的 SQL 方言（`pl.SQLContext`）是有的**，
+> ROLLUP / CUBE / GROUPING SETS / GROUPING() 全都支持（2.1 就有，不是 2.2 才有），
+> 而且**行数和 DuckDB 对得上** —— 见下面第 6 节。
+> 差的是「在哪个 API 上」，不是「有没有这个能力」。
 
 ### 1. 先把共同语言定下来
 
@@ -4466,10 +4678,43 @@ n 个维度列 → **2^n** 个 set。同一张表输出 **15 行** —— 比 RO
 → `GROUPING(g)` 回答的是「这行的 g 是**占位符**吗」，不是「g 是不是 NULL」。
 真的 NULL 值 → `GROUPING()` = 0（它就是个普通的分组）；小计占位 → `GROUPING()` = 1。
 
-**Polars 没有 `GROUPING()`**。这不是「少个函数」的问题，是**信息本身丢了** —— 占位信息在拼 `concat`
-的那一刻就没了，只能自己额外带一列 `level` 标记。
+**Polars 的 DataFrame API 没有 `GROUPING()`**。这不是「少个函数」的问题，是**信息本身丢了** ——
+占位信息在拼 `concat` 的那一刻就没了，只能自己额外带一列 `level` 标记。
+（**Polars 的 SQL 方言有** —— 见下一节 §6。）
 
-### 6. Polars 侧：手工复刻 ROLLUP
+### 6. Polars 的 SQL 方言：多级小计一直都有，只是 DataFrame API 没有
+
+「Polars 没有 ROLLUP」这句话只对 `group_by` 那一侧成立。
+拿 `pl.SQLContext` 跑**同一条 SQL、同一份数据**，两边逐值对账（实测，9 行明细那张表）：
+
+| 语句 | DuckDB | Polars SQL | 逐值对账 |
+| --- | --- | --- | --- |
+| `GROUP BY ROLLUP(region, category)` | 11 行 | 11 行 | ✅ 一致 |
+| `GROUP BY CUBE(region, category)` | 15 行 | 15 行 | ✅ 一致 |
+| `GROUP BY GROUPING SETS ((region), (category))` | 7 行 | 7 行 | ✅ 一致 |
+| `GROUP BY GROUPING SETS ((region, category), ())` | 8 行 | 8 行 | ✅ 一致 |
+
+`GROUPING()` 也一样能用来分辨「占位 NULL」：
+
+```
+DuckDB -> [('华东', 100, 0), (None, 57, 0), (None, 157, 1)]
+Polars -> [('华东', 100, 0), (None, 57, 0), (None, 157, 1)]
+```
+
+最后那个 `1` 就是「这行的 region 是小计占位，不是数据里的真 NULL」——
+**信息没丢**。
+
+两点要留意：
+
+- **同一 grouping set 内的行序两边不保证一致**（DuckDB 自己的哈希聚合也不保证，
+  连跑两遍都可能换顺序）—— 要稳定就自己写 `ORDER BY`。
+- 这套能力**2.1 就有了**，不是 2.2 才补的；2.2 补的是 DML、视图、宏这些（见 `polars_sql_demo.py`）。
+
+所以「多级小计」这件事，Polars 侧的成本不是「做不到」，
+而是「**在 DataFrame API 上做不到**」—— 你得改写成 SQL，
+或者接受手工拼（第 7 节）。
+
+### 7. Polars 侧：手工复刻 ROLLUP
 
 ```python
 cols     = ["region", "category", "amount"]
@@ -4488,14 +4733,14 @@ result   = pl.concat([detail.select(cols), subtotal.select(cols), total.select(c
 
 「DuckDB 一行 SQL vs Polars 十五行 Python」不是玩笑 —— 每加一个维度，Polars 要多一次 `group_by`。
 
-### 7. 代价：多级小计两边各要多久
+### 8. 代价：多级小计两边各要多久
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果行数 |
 | --- | --- | --- | --- |
-| DuckDB `GROUP BY region, category` | 17.3 | 13.8 | 30 |
-| Polars `group_by(region, category)` | 8.6 | 7.3 | 30 |
-| DuckDB `GROUP BY ROLLUP(...)` | 16.1 | 14.9 | 36 |
-| Polars 手工复刻 ROLLUP | 13.8 | 12.6 | 36 |
+| DuckDB `GROUP BY region, category` | 17.3 | 13.6 | 30 |
+| Polars `group_by(region, category)` | 13.9 | 10.1 | 30 |
+| DuckDB `GROUP BY ROLLUP(...)` | 19.2 | 14.5 | 36 |
+| Polars 手工复刻 ROLLUP | 20.3 | 19.3 | 36 |
 
 口径：输入已物化成 parquet，两边读的是同一份数据；
 计时的只有「分组聚合 + 拿到完整结果表」这一步（不含读盘）。
@@ -4593,7 +4838,30 @@ ParserException: Parser Error: syntax error at or near "INCLUDE"
 → **口径要对齐，先看语法**：DuckDB 侧写哪个语法决定了 NULL 的去留；
 Polars 侧没有开关，永远是「全留」。
 
-### 6. 往返：PIVOT → UNPIVOT 能不能还原
+### 6. Polars 2.2 的 SQL 方言：PIVOT 有了，UNPIVOT 还是坏的
+
+前面 1~5 节讲的都是 **DataFrame API**。Polars **2.2 起在 SQL 方言里也有 PIVOT 了**，
+而且行为跟 DuckDB 对得上 —— 这跟 `pivot()` 给 0 的老规矩**不一样**：
+
+| 写法 | 「x=2 那一行的 b 列」 |
+| --- | --- |
+| DuckDB `PIVOT (sum(v) FOR g IN ('a','b'))` | **NULL** |
+| Polars 2.2 SQL `PIVOT (sum(v) FOR g IN ('a','b'))` | **NULL** ✅ 与 DuckDB 逐行一致 |
+| Polars 2.2 SQL（2.1 时） | ❌ `not yet implemented: w PIVOT(sum(v) FOR g IN ('a', 'b'))` |
+| Polars DataFrame `pivot()` | **0**（见场景 2） |
+
+两边 SQL 的输出逐行相同（`[(1, 10.0, None), (2, None, 20.0), (3, 30.0, None)]`）——
+**同一套数据，SQL 方言给 NULL、DataFrame API 给 0**。
+
+但 **UNPIVOT 还是不行**：2.2 的两种写法都炸，报错原文还不一样 ——
+`UNPIVOT (v FOR name IN (x))` 报 `DuplicateError: duplicate column name 'v'`，
+`UNPIVOT (v FOR g IN ('a','b'))` 报 `SQLInterfaceError: UNPIVOT expects column names, found `'a'``
+（2.1 两种都是 `not yet implemented`）。要还原长表，Polars 侧仍然只能用 `df.unpivot(...)`。
+
+一句话：**2.2 的 Polars SQL 补上了 PIVOT，但没补上 UNPIVOT** ——
+「长表 → 宽表 → 长表」这个往返，在 Polars 侧仍然断在下半场。
+
+### 7. 往返：PIVOT → UNPIVOT 能不能还原
 
 起点是 7 行的长表：
 
@@ -4614,14 +4882,14 @@ Polars 侧没有开关，永远是「全留」。
 往返一次之后你就再也分不清「没数据」和「数据是 0」了。
 这是本 demo 里最隐蔽的一条 —— **它不报错，只是默默改了你的数据**。
 
-### 7. 代价：宽表 pivot 的代价
+### 8. 代价：宽表 pivot 的代价
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果行数 |
 | --- | --- | --- | --- |
-| DuckDB `PIVOT`（列集合跟着数据） | 79.9 | 78.8 | 200 |
-| Polars `pivot`（列集合跟着数据） | 70.7 | 67.2 | 200 |
-| DuckDB `PIVOT ... IN (12 个品类)` | 72.5 | 66.1 | 200 |
-| Polars `pivot(on_columns=12 个品类)` | 38.1 | 27.5 | 200 |
+| DuckDB `PIVOT`（列集合跟着数据） | 82.3 | 75.1 | 200 |
+| Polars `pivot`（列集合跟着数据） | 74.1 | 66.9 | 200 |
+| DuckDB `PIVOT ... IN (12 个品类)` | 71.1 | 65.7 | 200 |
+| Polars `pivot(on_columns=12 个品类)` | 48.6 | 29.9 | 200 |
 
 口径：输入已物化成 parquet，两边读的是同一份数据；
 计时的只有「长表 → 宽表」这一步（不含读盘）；
@@ -4743,10 +5011,10 @@ DuckDB 侧的参数叫 **`store_rejects`**（不是 `store_errors`），
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 读出行数 | amount 求和 |
 | --- | --- | --- | --- | --- |
-| DuckDB 容错读（流式聚合） | 59.2 | 54.4 | 1,980,000 | 198,000,000,000,000 |
-| DuckDB 容错读（CTAS 物化） | 105.5 | 94.4 | 1,980,000 | 198,000,000,000,000 |
-| Polars 容错读（`read_csv` 物化） | 52.7 | 51.0 | 2,000,000 | 198,000,000,000,000 |
-| Polars 容错读 + 丢空行 | 68.6 | 62.8 | 1,980,000 | 198,000,000,000,000 |
+| DuckDB 容错读（流式聚合） | 59.5 | 52.4 | 1,980,000 | 198,000,000,000,000 |
+| DuckDB 容错读（CTAS 物化） | 94.0 | 91.0 | 1,980,000 | 198,000,000,000,000 |
+| Polars 容错读（`read_csv` 物化） | 47.2 | 40.7 | 2,000,000 | 198,000,000,000,000 |
+| Polars 容错读 + 丢空行 | 61.0 | 55.0 | 1,980,000 | 198,000,000,000,000 |
 
 口径：
 
@@ -4890,8 +5158,8 @@ MAP 也一样（DuckDB 读回来是真正的 `MAP(VARCHAR, BIGINT)`）。
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 炸开行数 |
 | --- | --- | --- | --- |
-| DuckDB `unnest(tags)` | 26.4 | 26.1 | 10,000,000 |
-| Polars `explode(tags)` | 95.0 | 94.8 | 10,000,000 |
+| DuckDB `unnest(tags)` | 34.7 | 31.4 | 10,000,000 |
+| Polars `explode(tags)` | 97.5 | 96.3 | 10,000,000 |
 
 口径：数据已物化成 parquet，两个引擎读的是**同一个文件**；
 计时的这一步包含「读 parquet + 解码 list 列 + 炸开 + 计数」的全过程，不包含造数。
@@ -5108,10 +5376,10 @@ Polars 的 EXPLAIN 是**一段文本**。DuckDB 能一路查到底，Polars 只�
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果 |
 | --- | --- | --- | --- |
-| DuckDB 只读 1 列 | 12.1 | 10.1 | 2,999,998,500,000 |
-| DuckDB 读全部 12 列 | 154.1 | 139.2 | 17,475,795,107,475 |
-| Polars 只读 1 列 | 11.7 | 10.8 | 2,999,998,500,000 |
-| Polars 读全部 12 列 | 159.3 | 152.4 | 17,475,795,107,475 |
+| DuckDB 只读 1 列 | 15.4 | 11.8 | 2,999,998,500,000 |
+| DuckDB 读全部 12 列 | 158.9 | 146.0 | 17,475,795,107,475 |
+| Polars 只读 1 列 | 11.1 | 10.1 | 2,999,998,500,000 |
+| Polars 读全部 12 列 | 160.9 | 154.8 | 17,475,795,107,475 |
 
 口径：数据已物化成 parquet，两个引擎读的是**同一个文件**（268,644,289 字节）；
 「只读 1 列」和「读全部 12 列」在两边指的是**同一件事**：
@@ -5129,7 +5397,7 @@ DuckDB 侧每次都重新 parse + bind SQL；Polars 侧每次都重新 scan + co
 
 ## 采样与随机
 
-`src/sample_demo.py`。DuckDB 的 `USING SAMPLE` **默认不是逐行抽样**，Polars 2.1 **连随机函数都没有**。
+`src/sample_demo.py`。DuckDB 的 `USING SAMPLE` **默认不是逐行抽样**，Polars 2.2 **连随机函数都没有**。
 
 ### 1. 默认采样在小表上返回 0 行 —— 或者全部
 
@@ -5137,8 +5405,8 @@ DuckDB 侧每次都重新 parse + bind SQL；Polars 侧每次都重新 scan + co
 
 | 采样行数 | 出现次数 |
 | --- | --- |
-| 0 | **91** |
-| 1,000 | 9 |
+| 0 | **84** |
+| 1,000 | 16 |
 
 **中间值一个都没有出现过** —— 「100 行」这个正确答案根本不在结果里。
 
@@ -5146,9 +5414,9 @@ DuckDB 侧每次都重新 parse + bind SQL；Polars 侧每次都重新 scan + co
 
 | 比例 | 结果 |
 | --- | --- |
-| 10% | 0 行 ×18、1,000 行 ×2 |
-| 50% | 0 行 ×11、1,000 行 ×9 |
-| 90% | 0 行 ×2、1,000 行 ×18 |
+| 10% | 0 行 ×20 |
+| 50% | 0 行 ×14、1,000 行 ×6 |
+| 90% | 0 行 ×1、1,000 行 ×19 |
 | 100% | 1,000 行 ×20 |
 
 Polars 侧同样的操作**永远给 100 行**（`floor(1000 × 0.1)`）。
@@ -5164,8 +5432,8 @@ Polars 侧同样的操作**永远给 100 行**（`floor(1000 × 0.1)`）。
 
 | 采样方法 | 实测行数区间 | 偏差 |
 | --- | --- | --- |
-| `system`（默认） | 4,096 ~ 16,384 | **+63.8%** |
-| `bernoulli` | 9,862 ~ 10,227 | +2.3% |
+| `system`（默认） | 2,048 ~ 18,432 | **+84.3%** |
+| `bernoulli` | 9,816 ~ 10,220 | +2.2% |
 | `reservoir` | **10,000 ~ 10,000** | **+0.0%** |
 
 1000 行的小表上：
@@ -5173,7 +5441,7 @@ Polars 侧同样的操作**永远给 100 行**（`floor(1000 × 0.1)`）。
 | 采样方法 | 实测行数 | 精确命中目标 100？ |
 | --- | --- | --- |
 | `system` | 0 ~ 1,000 | ❌ 非 0 即全 |
-| `bernoulli` | 85 ~ 123 | ❌ 按二项分布抖动 |
+| `bernoulli` | 85 ~ 119 | ❌ 按二项分布抖动 |
 | `reservoir` | 100 ~ 100 | ✅ 每次都是 100 |
 
 - **system**：按数据块抽样，**你没法拿它的行数做任何推断**。
@@ -5240,9 +5508,9 @@ bernoulli 拒绝离散行数，报错原文就摆在明面上：
 迁移时最容易漏的是 DuckDB 这条：**照抄 `setseed` 以为整个查询可复现**，
 结果采样那一段每次都不一样 —— 而且它自己不会告诉你。
 
-### 6. 随机函数：Polars 2.1 里一个都没有
+### 6. 随机函数：Polars 2.2 里一个都没有
 
-| | DuckDB | Polars 2.1 |
+| | DuckDB | Polars 2.2 |
 | --- | --- | --- |
 | `random()` | ✅ | ❌ 表达式层和 Series 层都没有 |
 | `rand()` | ❌ `CatalogException: Scalar Function with name rand does not exist!` | ❌ |
@@ -5264,11 +5532,11 @@ Polars 侧想生成随机数只能退回 numpy：`np.random.default_rng(42).rand
 | --- | --- | --- | --- | --- |
 | DuckDB `count(*)`（元数据） | 0.6 | 0.6 | 2,000,000 行 | 不扫表 |
 | DuckDB `count(*) WHERE v>0` | 1.2 | 1.2 | 1,999,998 行 | 基准 |
-| DuckDB `system 10%` | 0.8 | 0.8 | 196,608 行 | 采样 |
-| DuckDB `bernoulli 10%` | 4.8 | 3.8 | 199,598 行 | 采样 |
-| DuckDB `reservoir 10%` | 28.9 | 28.3 | 200,000 行 | 采样 |
-| Polars `filter(v>0).height` | 0.9 | 0.8 | 1,999,998 行 | 基准 |
-| Polars `sample(fraction=0.1)` | 5.9 | 5.9 | 200,000 行 | 采样 |
+| DuckDB `system 10%` | 0.8 | 0.8 | 190,464 行 | 采样 |
+| DuckDB `bernoulli 10%` | 4.9 | 4.8 | 199,691 行 | 采样 |
+| DuckDB `reservoir 10%` | 28.4 | 27.8 | 200,000 行 | 采样 |
+| Polars `filter(v>0).height` | 1.0 | 0.9 | 1,999,998 行 | 基准 |
+| Polars `sample(fraction=0.1)` | 5.7 | 5.0 | 200,000 行 | 采样 |
 
 口径：输入已物化成 parquet，两边读的是**同一个文件**；
 DuckDB 侧先 `CREATE TABLE ... AS SELECT * FROM read_parquet(...)`，
@@ -5298,7 +5566,7 @@ Polars 侧的 `sample()` 会**真的构造出一个新的 DataFrame**（把 10% 
 ## 约束与完整性
 
 `src/constraint_demo.py`。DuckDB 的约束是**声明式的、写在 DDL 里、跟着文件走**；
-Polars 2.1 **没有约束这个概念** —— 不是「不一样」，是「压根没有」。
+Polars 2.2 **没有约束这个概念** —— 不是「不一样」，是「压根没有」。
 
 ### 1. DuckDB 会当场拒绝：五种约束的真实报错原文
 
@@ -5318,7 +5586,7 @@ Polars 2.1 **没有约束这个概念** —— 不是「不一样」，是「压
 
 约束登记在系统表里查得到（`duckdb_constraints()`）。
 
-### 2. Polars 2.1 里一个约束 API 都没有
+### 2. Polars 2.2 里一个约束 API 都没有
 
 ```
 df.assert_unique()      -> AttributeError: 'DataFrame' object has no attribute 'assert_unique'
@@ -5342,6 +5610,13 @@ Polars 给的是**检查用的原语**，不是**断言**：`is_duplicated()` / 
 `df['id'].is_duplicated()` 才是判这一列。
 
 → 迁移时最危险的不是「API 名字对不上」，是**「少写一行代码，坏数据就静默进去了」**。
+
+**⚠️ 2.2 的 SQL 方言让这件事变得更隐蔽**：Polars 的 SQL 现在**能写**
+`create table pk (id integer primary key)` —— 语法照收，**可约束根本不生效**，
+重复的 id 照样插得进去（DuckDB 那边当场抛
+`Constraint Error: Duplicate key "id: 1" violates primary key constraint.`）。
+实测见 `src/polars_sql_demo.py` 场景 2 —— 这不是「不支持」，是**「假装支持」**，
+比 DataFrame API 侧「压根没有」更危险。
 
 ### 3. DuckDB 的约束活在文件里，Polars 的检查活在一次调用里
 
@@ -5390,12 +5665,12 @@ DuckDB 的 `nextval()` 是**引擎保证的全局唯一**；Polars 侧要全局�
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果 |
 | --- | --- | --- | --- |
-| DuckDB INSERT 无约束 | 13.9 | 12.0 | 2,000,000 行 |
-| DuckDB INSERT + NOT NULL | 14.8 | 13.5 | 2,000,000 行 |
-| DuckDB INSERT + CHECK | 16.7 | 15.2 | 2,000,000 行 |
-| DuckDB INSERT + **PRIMARY KEY** | **880.4** | 875.3 | 2,000,000 行 |
-| Polars `write_parquet`（无校验） | 35.8 | 31.6 | 2,000,000 行 |
-| Polars `write_parquet` + 查唯一性 | 181.9 | 155.1 | 重复 id 0 个 |
+| DuckDB INSERT 无约束 | 16.7 | 14.8 | 2,000,000 行 |
+| DuckDB INSERT + NOT NULL | 16.5 | 13.9 | 2,000,000 行 |
+| DuckDB INSERT + CHECK | 15.6 | 15.2 | 2,000,000 行 |
+| DuckDB INSERT + **PRIMARY KEY** | **887.5** | 878.4 | 2,000,000 行 |
+| Polars `write_parquet`（无校验） | 33.1 | 29.8 | 2,000,000 行 |
+| Polars `write_parquet` + 查唯一性 | 156.9 | 151.8 | 重复 id 0 个 |
 
 写入侧的计时**包含读 parquet**：INSERT 的语句体里就是 `read_parquet(...)`，
 所以 DuckDB 那几行的数字 = 读盘 + 写入 + 约束校验（+ 索引维护）。
@@ -5406,10 +5681,10 @@ Polars 那两行 = 写一个 parquet 文件（数据早就读进内存了，**�
 
 | 查询 | 无约束 (ms) | PRIMARY KEY (ms) |
 | --- | --- | --- |
-| `count(*)` | 0.57 | 0.57 |
-| `sum(v)` | 1.15 | 1.01 |
-| `where id = ?` | 0.78 | 0.71 |
-| `group by id` | 526.89 | 521.19 |
+| `count(*)` | 0.67 | 0.78 |
+| `sum(v)` | 1.18 | 1.23 |
+| `where id = ?` | 0.77 | 0.68 |
+| `group by id` | 525.92 | 533.38 |
 
 查询侧的计时不含读盘（表已经在 DuckDB 里了）。
 
@@ -5433,7 +5708,7 @@ Polars 的 `write_parquet` 是「写一个文件」，**没有任何校验**，
 
 ### 6. 能力对照
 
-| 能力 | DuckDB | Polars 2.1 |
+| 能力 | DuckDB | Polars 2.2 |
 | --- | --- | --- |
 | 主键 / 唯一 / 非空 / CHECK / 外键 | ✅ 建表时声明 | ❌ 无 API，手工拼 |
 | 写入时强制检查 | ✅ 引擎自动 | ❌ 得自己记得调 |
@@ -5564,11 +5839,11 @@ DuckDB 2.0 里相关子查询**不是**逐行执行的相关循环：优化前�
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 命中行数 |
 | --- | --- | --- | --- |
-| DuckDB `EXISTS` 相关子查询 | 10.3 | 9.5 | 200,000 |
-| DuckDB `IN (子查询)` | 10.1 | 9.3 | 200,000 |
-| DuckDB `SEMI JOIN` | 9.7 | 8.8 | 200,000 |
-| Polars `join(how='semi')` | 9.4 | 9.0 | 200,000 |
-| Polars `filter(is_in(...))` | 5.6 | 4.7 | 200,000 |
+| DuckDB `EXISTS` 相关子查询 | 10.0 | 9.9 | 200,000 |
+| DuckDB `IN (子查询)` | 9.4 | 8.7 | 200,000 |
+| DuckDB `SEMI JOIN` | 10.2 | 8.4 | 200,000 |
+| Polars `join(how='semi')` | 9.3 | 7.6 | 200,000 |
+| Polars `filter(is_in(...))` | 6.0 | 5.7 | 200,000 |
 
 口径：两个 parquet 在计时前已物化 —— DuckDB 侧是内存表 `big_l` / `big_r`，
 Polars 侧是内存里的 DataFrame，所以计时**不含读盘**。
@@ -5715,10 +5990,10 @@ Postgres 里 `UNION`（去重）是默认，`UNION ALL` 要手写；反过来抄
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 行数 |
 | --- | --- | --- | --- |
-| DuckDB `WITH RECURSIVE`（UNION ALL） | 76.7 | 57.2 | 2,000,000 |
-| DuckDB `WITH RECURSIVE`（UNION 去重） | 659.2 | 554.5 | 2,000,000 |
-| Polars 逐层 join 循环 | 316.9 | 309.3 | 2,000,000 |
-| Polars `map_elements` | 8962.4 | 8933.2 | 2,000,000 |
+| DuckDB `WITH RECURSIVE`（UNION ALL） | 66.5 | 64.7 | 2,000,000 |
+| DuckDB `WITH RECURSIVE`（UNION 去重） | 612.9 | 544.7 | 2,000,000 |
+| Polars 逐层 join 循环 | 346.9 | 332.4 | 2,000,000 |
+| Polars `map_elements` | 9029.2 | 8968.5 | 2,000,000 |
 
 内存放大：这棵树高 20 层
 
@@ -5764,10 +6039,21 @@ CREATE VIEW v_big AS SELECT id, region, amount FROM sales WHERE (amount >= 100);
 关掉连接、重新打开同一个 `.duckdb` 文件，再查 —— 结果一致，
 `duckdb_views()` 里还有同名视图：**视图是数据库级的，不是连接级的**。
 
-Polars 侧最接近「视图」的是 LazyFrame，但它跟 DuckDB 的视图差着三样东西：
-**没有名字、只在内存里、进程退出就没了**。
-（Polars 2.1 有 `LazyFrame.serialize()`，能存下的是**执行计划**，
+Polars 侧最接近「视图」的是 LazyFrame，但它跟 DuckDB 的视图差着两样东西：
+**只在内存里、进程退出就没了**。
+（Polars 2.2 有 `LazyFrame.serialize()`，能存下的是**执行计划**，
 不是一段你能读懂、能改的 SQL 文本，也没法在数据库里注册。）
+
+> **2.2 起 Polars 的 SQL 方言里也有 `CREATE VIEW` 了** —— 但它**只活在那个 `SQLContext` 里**：
+>
+> ```
+> create view v as select 42 as z -> [(42,)]
+> 换个 context 查 v -> SQLInterfaceError: relation 'v' was not found
+> ```
+>
+> 有名字了，但**没有持久性** —— 还是活不过那个 Python 对象。
+> 宏也一样：`create macro m(x) as x + 1` 能建、`select m(1)` 能调，
+> 换个 context 就 `unsupported function 'm'`。
 
 ### 2. 反直觉：视图存的是「配方」不是「结果」
 
@@ -5795,6 +6081,11 @@ DuckDB 2.0 没有 `duckdb_macros()` 这张表。重连之后宏还在。
 
 Polars 对应的是**普通 Python 函数**：区别是 Python 函数活在一个进程里，
 没有名字、不能被 SQL 文本引用；而 DuckDB 的宏写在 `.duckdb` 文件里，任何连接都能调。
+
+> 2.2 起 Polars 的 SQL 方言里也有 `CREATE MACRO` 了（`create macro m(x) as x + 1` →
+> `{'Response': 'CREATE MACRO m'}`，`select m(1)` → 2）——
+> 但同样**只活在那个 context 里**：换个 context 调 `m` 就
+> `SQLInterfaceError: unsupported function 'm'`。
 
 ### 4. 序列：`nextval` 的号是连续的，跨连接接着往下发
 
@@ -5852,10 +6143,10 @@ Polars 连这个子集都没有 —— 不是「功能少一点」，是整个�
 
 | 实现 | 定义成本 (ms) | 单次查询 (ms) | N 次总计 (ms) |
 | --- | --- | --- | --- |
-| DuckDB 视图 | 0.5 | 8.3 | 41.8 |
-| DuckDB 物化表 (CTAS) | 8.1 | 0.6 | 11.1 |
-| Polars LazyFrame | 0.0 | 11.2 | 56.0 |
-| Polars 物化 parquet | 11.9 | 0.5 | 14.2 |
+| DuckDB 视图 | 0.6 | 9.1 | 45.8 |
+| DuckDB 物化表 (CTAS) | 8.1 | 0.6 | 11.0 |
+| Polars LazyFrame | 0.0 | 13.3 | 66.7 |
+| Polars 物化 parquet | 17.3 | 0.6 | 20.1 |
 
 对账（5 次重复后取最后一次结果）：DuckDB 视图 vs DuckDB 物化表 / Polars LazyFrame /
 Polars 物化 parquet —— 三次都是 **✅ 7 行 × 3 列全部一致**。
@@ -5945,16 +6236,16 @@ Polars 命名空间里跟生成列有关的东西是**零**（`pl` 顶层和 `pl
 
 | 行数 | 普通列（存好的） | 生成列（现算的） | 中位比值 | 最小比值 |
 | --- | --- | --- | --- | --- |
-| 200,000 | 0.535 / 0.523 ms | 0.655 / 0.641 ms | 1.22× | 1.23× |
-| 1,000,000 | 0.730 / 0.679 ms | 0.841 / 0.839 ms | 1.15× | 1.24× |
-| 2,000,000 | 0.896 / 0.853 ms | 0.969 / 0.947 ms | 1.08× | 1.11× |
+| 200,000 | 0.748 / 0.630 ms | 0.898 / 0.691 ms | 1.20× | 1.10× |
+| 1,000,000 | 0.664 / 0.624 ms | 0.741 / 0.731 ms | 1.12× | 1.17× |
+| 2,000,000 | 0.812 / 0.801 ms | 0.936 / 0.934 ms | 1.15× | 1.16× |
 
 （每格是「中位数 / 最小值」，毫秒）
 
-- 三档的**绝对差**（生成列多花的 CPU）：0.120 / 0.111 / 0.073 ms，
-  折算成每行：0.60 / 0.11 / 0.04 ns；
-- 比值三档都落在 **1.08×~1.22×** —— 生成列**确实慢一截**，而且**没有随行数变差**；
-- 行数翻了 10×，多出来的时间只从 0.120 ms 变到 0.073 ms ——
+- 三档的**绝对差**（生成列多花的 CPU）：0.150 / 0.078 / 0.124 ms，
+  折算成每行：0.75 / 0.08 / 0.06 ns；
+- 比值三档都落在 **1.12×~1.20×** —— 生成列**确实慢一截**，而且**没有随行数变差**；
+- 行数翻了 10×，多出来的时间只从 0.150 ms 变到 0.124 ms ——
   说明多出来的是**每次查询的固定开销**，不是每行都要付的 CPU。
 
 > 口径：这个 demo 全程跑在**内存库**上（`duckdb.connect()` 不给路径），
@@ -6137,19 +6428,86 @@ pl.sql('create table g ...') 之后再 pl.sql('select * from g')
 → 全局的 `pl.sql()` 是**一次性**的：每次调用都新建一个空上下文。
 想让表活下来，必须自己攥着一个 `SQLContext` 对象。
 
-方言也不一样 —— 逐个试 DuckDB 常见的写法：
+方言也不一样 —— 逐个试 DuckDB 常见的写法（**全局 `pl.sql()`**，每次都是新上下文）：
 
-| 语句 | 实测 |
-| --- | --- |
-| `select 42` | OK `[{'literal': 42}]` |
-| `insert into t values (2)` | ❌ `SQLInterfaceError: statement type is not supported` |
-| `drop table t` | ❌ `SQLInterfaceError: table 't' does not exist` —— 上一步的表建在 `SQLContext` 里，全局 `pl.sql()` 看不见 |
-| `show tables` | OK，但返回 `[]` —— 全局上下文是空的 |
-| `select current_setting('threads')` | ❌ `SQLInterfaceError: unsupported function 'current_setting'` |
-| `pragma version` | ❌ `SQLInterfaceError: statement type is not supported` |
-| `describe select 1` | OK，但给的是**逻辑计划**（`{'Logical Plan': 'DF ["literal"]; PROJE…'}`），不是字段描述 |
+| 语句 | Polars 2.1 | Polars 2.2 |
+| --- | --- | --- |
+| `select 42` | OK `[{'literal': 42}]` | OK `[{'literal': 42}]` |
+| `insert into t values (2)` | ❌ `SQLInterfaceError: statement type is not supported` | ❌ `SQLInterfaceError: relation 't' was not found` —— **语句类型支持了**，只是全局上下文里没这张表 |
+| `drop table t` | ❌ `table 't' does not exist` | ❌ 同上（全局看不见 `SQLContext` 里的表） |
+| `show tables` | OK，返回 `[]` | OK，返回 `[]` |
+| `select current_setting('threads')` | ❌ `unsupported function 'current_setting'` | ❌ 同左 |
+| `pragma version` | ❌ `statement type is not supported` | ❌ `` `PRAGMA` statements are not supported `` |
+| `describe select 1` | OK，但给的是**逻辑计划**（`{'Logical Plan': 'DF ["literal"]; PROJE…'}`） | OK，给的是**真的字段描述**（`{'column_name': 'literal', 'column_type': 'INTEGER'}`） |
 
-→ 所以「Polars 支持 SQL」这句话，只在「能跑 SELECT」这个层面成立。
+→ 「Polars 支持 SQL」这句话**在 2.2 之后不再是「只能跑 SELECT」**了 ——
+但全局 `pl.sql()` 依然只是个一次性入口。
+
+同一个上下文里（自己攥着 `SQLContext` 对象），2.2 补了一大块：
+
+| 语句 | Polars 2.1 | Polars 2.2 |
+| --- | --- | --- |
+| `insert into t values (2)` | ❌ `statement type is not supported` | ✅ **OK，表里真多了一行** |
+| `create view v as select 42 as z` | ❌ `statement type is not supported` | ✅ OK（`{'Response': 'CREATE VIEW v'}`） |
+| `select * from v` | —— | ✅ OK（`[{'z': 42}]`） |
+
+**但它没有主键、没有事务、没有 RETURNING、没有 ON CONFLICT** ——
+拿它当数据库写，还是 DuckDB 稳。逐条对账见 `src/polars_sql_demo.py`。
+
+#### 2.1 → 2.2 到底补了什么（逐条实测，报错原文照抄）
+
+这张表是本项目里**最该收藏的一张**：左边两列是同一条语句在两个 Polars 版本上的结果，
+右边是 DuckDB 2.0.1 的对照 —— 「❌」后面的文字是**引擎吐出来的原文**，不是转述。
+
+| 能力 | Polars 2.1 | Polars 2.2 | DuckDB 2.0.1 |
+| --- | --- | --- | --- |
+| `INSERT` / `UPDATE` / `DELETE` | ❌ `statement type is not supported` | ✅ 能改表 | ✅ 在事务里 |
+| `CREATE VIEW` / `DROP VIEW` | ❌ `statement type is not supported` | ✅ | ✅ catalog 级持久 |
+| `DESCRIBE` | ❌ `statement type is not supported` | ✅ 给真的字段描述 | ✅ |
+| `CREATE MACRO` | ❌ `statement type is not supported` | ✅ | ✅ |
+| 查询参数 `$1` / `$name` | ❌ 连 `params=` 这个参数都没有 | ✅ | ✅（写法是 `?`） |
+| `COPY TO` | ❌ `statement type is not supported` | ✅ | ✅ |
+| `COPY FROM` | ❌ `statement type is not supported` | ✅ 能跑（会撞类型推断） | ✅ |
+| `PIVOT (sum(v) FOR g IN (...))` | ❌ `not yet implemented` | ✅ **跟 DuckDB 逐值一致** | ✅ |
+| `UNPIVOT` | ❌ `not yet implemented` | ❌ 语法能过，一执行就炸 | ✅（两种语法） |
+| `UNNEST ... WITH ORDINALITY` | ❌ `UNNEST table alias requires 1 column name, found 2` | ✅ | ✅ |
+| `POSITIONAL JOIN` | ❌ `unsupported SQL join constraint` | ✅ | ✅ |
+| `LATERAL` | ❌ `` `LATERAL` clause is not supported `` | ✅ | ✅ |
+| `RANGE` frame 带数字偏移 | ❌ `sum with window frame 'RANGE BETWEEN 1 PRECEDING AND CURRENT ROW' is not supported` | ✅ | ✅ |
+| `ROWS` frame 带 FOLLOWING | ❌ | ❌ | ✅ |
+| `GROUPS` frame 带偏移 | ❌ | ❌ | ✅ |
+| 窗口 `EXCLUDE` | ❌ 解析不过 | ❌ 解析不过 | ✅ |
+| `percentile_cont` / `percentile_disc` | ❌ `unsupported function 'percentile_cont'` | ✅ | ✅ |
+| `regexp_substr` / `regexp_matches` | ❌ `unsupported function 'regexp_substr'` | ✅ | ✅ |
+| `GROUPING SETS` / `ROLLUP` / `CUBE` / `GROUPING()` | ✅（2.1 就有） | ✅ | ✅ |
+| `QUALIFY` / `FILTER (WHERE)` / `GROUP BY ALL` / `ORDER BY ALL` | ✅（2.1 就有） | ✅ | ✅ |
+| `MERGE INTO` / `ALTER TABLE` | ❌ | ❌ `supported only for catalog tables` | ✅ |
+| 事务 `BEGIN` / `ROLLBACK` | ❌ | ❌ `there are no transactions, and each statement applies as it runs` | ✅ |
+| `RETURNING` | ❌ | ❌ | ✅ |
+| `ON CONFLICT` | ❌ | ❌ | ✅ |
+| `UPDATE ... FROM` | ❌ | ❌ | ✅ |
+| 主键 / 唯一 / 非空约束 | ❌ | ❌ **语法收，约束不生效** | ✅ 报错拦住 |
+| 按连接禁读文件 | ❌ | ✅ `allow_file_reads=False` | ❌ 没有对应开关 |
+
+三条要记住的：
+
+1. **补上的比没补上的多** —— 2.2 的 Polars SQL 从「只能跑 SELECT」变成了「大部分能跑」。
+2. **但补的方向是「能执行」，不是「能保证」** —— 事务、约束、`RETURNING`、`ON CONFLICT` 一个没补。
+3. **约束那一行最阴**：`create table pk (id integer primary key)` **照收不误**，
+   可重复的 id 照样插得进去 —— DuckDB 会当场抛
+   `Constraint Error: Duplicate key "id: 1" violates primary key constraint.`。
+   **这不是「不支持」，是「假装支持」**。
+
+还有一处**类型**变了（不算新功能，但升版本必须重查）：
+
+| SQL | Polars 2.1 | Polars 2.2 | DuckDB |
+| --- | --- | --- | --- |
+| `length('abc')` | `UInt32` | **`Int64`** | `BIGINT` |
+| `strpos('abc','b')` | `UInt32` | **`Int64`** | `BIGINT` |
+| `position('b' in 'abc')` | `UInt32` | **`Int64`** | `BIGINT` |
+
+→ 2.2 跟 DuckDB 对齐了。**UInt32 是 32 位无符号**，字符串要是超长，
+`length()` 会溢出；2.1 上就已经有这个风险，2.2 没有了。
 
 跟 DuckDB 的差别摆一起：
 
@@ -6158,7 +6516,7 @@ pl.sql('create table g ...') 之后再 pl.sql('select * from g')
 | 表存在哪 | catalog 里，`duckdb_tables()` 查得到 | `SQLContext` 对象里，`show tables` 查得到 |
 | 生命周期 | 跟着连接 / 跟着数据库文件 | 跟着那个 Python 对象 |
 | 全局入口 | `con.sql()`，连接级 | `pl.sql()` 存在，但每次都是新上下文 |
-| DML | insert / update / delete 都支持 | 只支持 select / create table |
+| DML | insert / update / delete 都支持 | 2.2 起有，但**无约束、无事务** |
 | 系统函数 | 167 个设置 + 几百个函数 | 少很多，`current_setting` 就没有 |
 
 ### 4. 配置：连接级 vs 进程级
@@ -6234,8 +6592,8 @@ Polars 的 `pl.Config` 呢？它有 **25 个 setter**，全是这一类：
 
 | 线程数 | 中位数 | 最小值 |
 | --- | --- | --- |
-| `threads=1` | 1.92 ms | 1.92 ms |
-| `threads=8` | 1.41 ms | 1.36 ms |
+| `threads=1` | 1.87 ms | 1.87 ms |
+| `threads=8` | 1.38 ms | 1.38 ms |
 
 比值 **1.36×** —— 设置是**真的生效**的，不是摆设；
 只是 DuckDB 把它做成了连接级的开关，
@@ -6247,21 +6605,26 @@ Polars 那边的对应物在环境变量里、而且只能在启动时定。
 | --- | --- | --- |
 | 表函数（FROM 位置） | 有：`range` / `generate_series` 等 | 有对应函数，但不是表函数 |
 | 表函数（CALL 位置） | 有：`CALL range(3)` | ❌ 没有 `CALL` 概念 |
-| 自己写 SQL | `con.sql(...)`，完整方言 | `pl.sql()`，**方言小得多** |
+| 自己写 SQL | `con.sql(...)`，完整方言 | `pl.sql()`，**方言小得多**（2.2 补了一大块，见 §3） |
 | SQL 里建表 | 建在 catalog 里，别的语句能看见 | `SQLContext` 里能建；全局建完就丢 |
-| SQL 里 INSERT | 支持 | ❌ "statement type is not supported" |
+| SQL 里 INSERT | 支持 | ✅ 有（2.2 起，但无约束、无事务） |
+| SQL 里视图 / 宏 | 支持，catalog 级持久 | ✅ 有（2.2 起，但只活在那个 context 里） |
+| SQL 里约束 | 主键 / 唯一 / 非空都报错拦住 | ❌ **语法收，约束不生效** |
 | 系统函数 / 设置 | 几百个函数 + 167 个设置 | 少很多，`current_setting` 就没有 |
 | 配置的作用域 | **连接级**：别的连接不受影响 | **进程级**：整个进程共享 |
 | 配置什么时候能改 | 运行时随时改，`RESET` 能还原 | **只能启动时**（环境变量） |
 | 配置能不能读回 | 能：`current_setting()` 能读 | 只有 `pl.thread_pool_size()` |
 
-三个必须记住的实测结论：
+四个必须记住的实测结论：
 
 1. **表函数是「零行输入的表」。** `FROM` 位置和 `CALL` 位置是同一个函数的两种用法，
    引擎报的是 `CatalogException`（表函数不存在），不是语法错误。
 2. **Polars 也有 SQL，但不是 DuckDB 的 SQL。** `SQLContext` 里 `create table` 是真建表；
-   但全局 `pl.sql()` 每次都是新上下文，建完就丢；`insert` 不支持、`current_setting` 不支持。
-3. **配置的作用域和时机都不一样。** DuckDB 连接级（运行时可改、可读回、可 `RESET`）；
+   但全局 `pl.sql()` 每次都是新上下文，建完就丢；`current_setting` 不支持。
+3. **2.2 补的是「能执行」，不是「能保证」。** DML、视图、宏、参数、PIVOT 全有了，
+   事务、约束、`RETURNING`、`ON CONFLICT` 一个没补 ——
+   而且约束那条最坑：**语法照收，一个都不拦**。
+4. **配置的作用域和时机都不一样。** DuckDB 连接级（运行时可改、可读回、可 `RESET`）；
    Polars 进程级（环境变量，**启动时定死**）。这一条在「一个进程要跑多个不同配置的查询」时最要命 ——
    DuckDB 开两个连接就行，Polars 只能起两个进程。
 
@@ -6270,6 +6633,8 @@ Polars 那边的对应物在环境变量里、而且只能在启动时定。
 - 造序列、拆数组、读文件 → DuckDB 写成 `FROM range(...)` 一行；
   Polars 侧写成表达式，注意它不能出现在 FROM 位置；
 - 要写 SQL 逻辑 → DuckDB 侧是完整方言；Polars 侧的 `pl.sql()` 只当「跑个 SELECT」用，别指望它有 catalog；
+  真要用 Polars 的 SQL，**自己攥着一个 `SQLContext`**，别用全局入口；
+- 要改表 → DuckDB 侧的事。Polars 2.2 的 DML 能跑，但**它不替你把关任何一条约束**；
 - 要按连接调参 → DuckDB 的 `SET`；Polars 侧只能改环境变量**并重启进程** —— 这条要写进部署脚本里。
 
 ## 列式存储：行组里按列分段
@@ -6338,22 +6703,22 @@ konst            0     167,368     DICT_FSST   122,880
 
 | 来源 | 文件大小 | 中位 (ms) | 最快 (ms) |
 | --- | --- | --- | --- |
-| DuckDB 自己的文件 | 2.3 MiB | 0.90 | 0.90 |
-| Parquet 文件 | 7.8 MiB | 3.16 | 3.03 |
-| CSV 文件 | 23.5 MiB | 68.93 | 68.65 |
+| DuckDB 自己的文件 | 2.3 MiB | 0.98 | 0.97 |
+| Parquet 文件 | 7.8 MiB | 4.29 | 3.14 |
+| CSV 文件 | 23.5 MiB | 70.01 | 68.89 |
 
-→ CSV（行存）比 DuckDB 自己的文件慢 **77×**（68.93 / 0.90），比 Parquet（列存）慢 **22×**（68.93 / 3.16）。
+→ CSV（行存）比 DuckDB 自己的文件慢 **71×**（70.01 / 0.98），比 Parquet（列存）慢 **16×**（70.01 / 4.29）。
 行存文件里，取一列也得把整个文件扫过一遍 —— 这是**格式**的代价，不是引擎的。
 
 同一个 DuckDB 文件，只改**读几列**：
 
 | 读几列 | 中位 (ms) | 相对 1 列 |
 | --- | --- | --- |
-| 只读 1 列 | 0.65 | 1.00× |
-| 读 2 列 | 0.93 | 1.44× |
-| 读 4 列 | 1.21 | 1.88× |
+| 只读 1 列 | 1.21 | 1.00× |
+| 读 2 列 | 1.38 | 1.14× |
+| 读 4 列 | 2.43 | 2.01× |
 
-→ 读四列只比读一列多 **1.88×** —— 列式存储的账是**按列算的**，
+→ 读四列只比读一列多 **2.01×** —— 列式存储的账是**按列算的**，
 不是按「表有多宽」算的。要哪列读哪列，多出来的列一个字节都不碰。
 
 > 口径：三个来源都先跑一次预热，再**交错**跑，两边轮流当第一个，噪声摊平；
@@ -6408,19 +6773,19 @@ konst       large_string1 个 chunk，缓冲区字节 [8000008, 6000000]
 
 | 读法 | 中位 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB 读 Parquet | 4.50 | 4.37 |
-| Polars 读 Parquet | 3.65 | 3.36 |
-| DuckDB 读 CSV | 67.36 | 67.02 |
-| Polars 读 CSV | 19.53 | 18.94 |
+| DuckDB 读 Parquet | 4.80 | 4.32 |
+| Polars 读 Parquet | 4.96 | 3.67 |
+| DuckDB 读 CSV | 68.22 | 67.59 |
+| Polars 读 CSV | 14.05 | 13.58 |
 
-→ Parquet（列存）：DuckDB 4.5 ms vs Polars 3.7 ms
-CSV（行存）：DuckDB 67.4 ms vs Polars 19.5 ms
+→ Parquet（列存）：DuckDB 4.80 ms vs Polars 4.96 ms
+CSV（行存）：DuckDB 68.22 ms vs Polars 14.05 ms
 
-→ 注意 CSV 这一栏：**Polars 反超 DuckDB**（19.5 ms vs 67.4 ms，快 3.4 倍）——
+→ 注意 CSV 这一栏：**Polars 反超 DuckDB**（14.05 ms vs 68.22 ms，快 4.9 倍）——
 DuckDB 的 CSV 解析器比 Polars 慢。但这是**解析行存文本**的本事，跟列式一点关系没有。
 
 → **「列式」是格式的属性，不是引擎的属性** ——
-两边读 Parquet 都快，读 CSV 都慢（Polars 相对自己的 Parquet 慢了 5.3 倍，DuckDB 慢了 15.0 倍）。
+两边读 Parquet 都快，读 CSV 都慢（Polars 相对自己的 Parquet 慢了 2.8 倍，DuckDB 慢了 14.2 倍）。
 DuckDB 和 Polars 的差距，在「行存 vs 列存」这个量级面前是零头。
 DuckDB 独有的不是「列式」，而是**自己的存储格式**：行组 + 自有压缩 + 原地更新。
 
@@ -6493,10 +6858,10 @@ DuckDB 有一套能兑现的内存预算机制，Polars 压根没有这套机制
 | --- | --- | --- |
 | 10MB | OOM | OOM |
 | 20MB | OOM | OOM |
-| 30MB | 跑完，落盘 10,616,832 字节 | OOM |
-| 40MB | 跑完，落盘 6,422,528 字节 | OOM |
-| 50MB | 跑完，落盘 163,840 字节 | 跑完，落盘 10,092,544 字节 |
-| 60MB | 跑完，落盘 0 字节 | 跑完，落盘 4,947,968 字节 |
+| 30MB | 跑完，落盘 11,730,944 字节 | OOM |
+| 40MB | 跑完，落盘 6,881,280 字节 | OOM |
+| 50MB | 跑完，落盘 0 字节 | 跑完，落盘 6,488,064 字节 |
+| 60MB | 跑完，落盘 0 字节 | 跑完，落盘 4,587,520 字节 |
 | 80MB | 跑完，落盘 0 字节 | 跑完，落盘 0 字节 |
 | 100MB | 跑完，落盘 0 字节 | 跑完，落盘 0 字节 |
 
@@ -6590,24 +6955,25 @@ lf.collect(streaming=True)
 每个实现单独跑在独立子进程里，用 `/proc/self/status` 的 `VmHWM` 报它自己占了多少
 （不能用 `ru_maxrss`：Linux 上它会被子进程从父进程继承，测出来会一排相同；
 macOS 没有 `/proc`，那边才退回 `ru_maxrss`）。
-基线（只 import 引擎）：DuckDB 59.7 MB · Polars 46.1 MB。
+基线（只 import 引擎）：DuckDB 65.3 MB · Polars 59.7 MB。
 
 | 实现 | 峰值 RSS (MB) | 减去基线 | 结果行数 |
 | --- | --- | --- | --- |
-| DuckDB 不限内存 | 144.5 | 84.8 | 100,000 |
-| DuckDB 40MB 上限（落盘） | 113.6 | 53.9 | 100,000 |
-| Polars in-memory | 147.1 | 101.0 | 100,000 |
-| Polars streaming | 120.2 | 74.1 | 100,000 |
+| DuckDB 不限内存 | 179.5 | 114.2 | 100,000 |
+| DuckDB 40MB 上限（落盘） | 148.5 | 83.2 | 100,000 |
+| Polars in-memory | 225.0 | 165.3 | 100,000 |
+| Polars streaming | 225.7 | 166.0 | 100,000 |
 
 - DuckDB 侧的关键对照是前两行：**同一个引擎、同一个查询，只把上限从「不设」改成那个试出来的值** ——
-  多出来的内存从 84.8 MB 降到 53.9 MB，上限确实在起作用。
+  多出来的内存从 114.2 MB 降到 83.2 MB，上限确实在起作用。
 - 但**别把它当成「进程 RSS 的上限」**：它管的是 DuckDB 自己记账的那部分
   （扫描缓冲、哈希表、排序空间），进程里还有引擎常驻开销和分配器碎片。
   它是**引擎账本的上限**，不是操作系统账本的上限。
-- Polars 侧：换流式引擎确实省了一点 —— 但**省的是峰值，不是上限**，
-  而且不管选哪个引擎，都**没有任何一个旋钮**能把它钉在某个数上。
+- Polars 侧：换流式引擎**几乎没省** —— in-memory 多用 165.3 MB，streaming 多用 166.0 MB，
+  数据量本来就不大的时候流式的收益看不出来。而且不管选哪个引擎，
+  都**没有任何一个旋钮**能把它钉在某个数上。
 
-实测枚举（Polars 2.1）：
+实测枚举（Polars 2.2）：
 
 - `pl.Config` 里名字带 `mem` 的设置项 → `[]`
 - `pl.exceptions` 里名字带 `memory` 的异常 → `[]`
@@ -6639,14 +7005,14 @@ macOS 没有 `/proc`，那边才退回 `ru_maxrss`）。
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果行数 |
 | --- | --- | --- | --- |
-| DuckDB 不限内存 | 48.7 | 47.0 | 100,000 |
-| DuckDB 40MB 上限（落盘） | 82.6 | 75.4 | 100,000 |
-| Polars in-memory | 24.0 | 20.9 | 100,000 |
-| Polars streaming | 19.0 | 18.7 | 100,000 |
+| DuckDB 不限内存 | 49.3 | 47.3 | 100,000 |
+| DuckDB 40MB 上限（落盘） | 84.1 | 75.7 | 100,000 |
+| Polars in-memory | 32.0 | 23.7 | 100,000 |
+| Polars streaming | 20.3 | 18.7 | 100,000 |
 
 对账（两个引擎对同一份 parquet 做的同一个聚合，逐组比对）：
 **✅ 100000 行 × 2 列全部一致**。
-（落盘那一行跑了 5 次，期间最多写了 7,241,728 字节到 `temp_directory`。）
+（落盘那一行跑了 5 次，期间最多写了 8,585,216 字节到 `temp_directory`。）
 
 口径：四个实现跑的是**同一个聚合**（10 万个分组、每组求和），读的是**同一份 parquet**，
 结果的行数一样（上面的对账已确认）。计时的范围是「从 parquet 读进来到拿到最终结果」，
@@ -6850,7 +7216,7 @@ Arrow IPC 读回 → Schema({'e': Enum(categories=['b', 'a', 'c']), 'c': Categor
 ```
 
 靠的是 Arrow 的字段元数据：`_PL_ENUM_VALUES2` / `_PL_CATEGORICAL2`。
-所以「Arrow 往返掉成普通 String」这个说法**在 Polars 2.1 上不成立** ——
+所以「Arrow 往返掉成普通 String」这个说法**在 Polars 2.2 上不成立** ——
 只要 Arrow 的字段元数据一起走，Enum 和 Categorical 都活得好好的。
 
 但**跨引擎就不行了**：DuckDB 读 Polars 的 parquet，类型 → `['VARCHAR', 'VARCHAR']`，
@@ -7378,23 +7744,23 @@ explode 之后的列本身是 `['a', 'b', 'c', None]`（4 个值），可是**�
 
 | 写法 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB 相关标量子查询 | 265.3 | 257.9 |
-| DuckDB LATERAL | 271.1 | 265.7 |
-| DuckDB 手工 join + group_by | 1949.8 | 1908.5 |
-| Polars cross join + group_by | 1495.2 | 1408.8 |
-| Polars `join_asof` | **1.0** | 0.9 |
-| Polars `map_elements`（Python 逐行） | 32.5 | 32.3 |
+| DuckDB 相关标量子查询 | 268.7 | 265.3 |
+| DuckDB LATERAL | 278.3 | 270.5 |
+| DuckDB 手工 join + group_by | 1919.7 | 1905.3 |
+| Polars cross join + group_by | 1511.6 | 1388.4 |
+| Polars `join_asof` | **0.7** | 0.7 |
+| Polars `map_elements`（Python 逐行） | 33.5 | 33.2 |
 
-口径：两个 parquet 在计时前已物化（DuckDB 侧是内存表 `big_t` / `big_s`，Polars 侧是内存里的 DataFrame），所以计时**不含读盘**；重复 5 次取中位数，机器是 8 核共享开发机（本次 load1 = 1.5）。
+口径：两个 parquet 在计时前已物化（DuckDB 侧是内存表 `big_t` / `big_s`，Polars 侧是内存里的 DataFrame），所以计时**不含读盘**；重复 5 次取中位数，机器是 8 核共享开发机（本次 load1 = 3.0）。
 内层表固定 1,000 行 —— 不是偷懒，是因为这个查询的代价主要来自**范围连接**（每行 x 都要看一遍 `v <= x` 的候选），内层越大越接近平方级，两边都会慢得没法看。
 
 结果对账（都是 `max(v) where v <= x`）：`cross join + group_by` / `join_asof` / `map_elements` 三种 Polars 写法 ✅ 100000 行 × 2 列全部一致。
 
 解读：
 
-- **DuckDB 的相关标量子查询并不慢** —— 优化器改写成 delim join 之后，它比「手工把相关条件拆成普通 join」**快 7.3 倍**（1949.8 / 265.3）：拆开写的那条要先物化整个范围连接的结果，再聚合回去。→ 迁移时**别把相关子查询手工拆开**，DuckDB 那边留着原样最好。
+- **DuckDB 的相关标量子查询并不慢** —— 优化器改写成 delim join 之后，它比「手工把相关条件拆成普通 join」**快 7.2 倍**（1919.7 / 265.3）：拆开写的那条要先物化整个范围连接的结果，再聚合回去。→ 迁移时**别把相关子查询手工拆开**，DuckDB 那边留着原样最好。
 - **LATERAL 和相关标量子查询基本同价**（DuckDB 把 LATERAL 也改写成连接了），所以「LATERAL 慢」也是个过时经验。
-- **Polars 的 cross join 走的是同一条路**（范围连接），代价是 DuckDB 手写 join 的 **0.77 倍** —— 因为 Polars 不用把结果再聚合回标量；但 **`join_asof` 是另一个算法**：排序归并，线性，所以快了**两个数量级以上**（265.3 / 1.0 ≈ 265 倍）—— 代价是它只能算「最近的一行」，而且匹配的是 `<=`。
+- **Polars 的 cross join 走的是同一条路**（范围连接），代价是 DuckDB 手写 join 的 **0.79 倍** —— 因为 Polars 不用把结果再聚合回标量；但 **`join_asof` 是另一个算法**：排序归并，线性，所以快了**两个数量级以上**（268.7 / 0.7 ≈ 384 倍）—— 代价是它只能算「最近的一行」，而且匹配的是 `<=`。
 - **`map_elements` 是 LATERAL 的字面翻译**，慢在「每行进一次 Python」；但只要你的查找逻辑是「对有序数组二分」，它其实很划算 —— 比 DuckDB 的范围连接快得多。
 - → 落到实践：**先看能不能改写成 join_asof / 排序归并**（最省），不行再手工 join + group_by（语义最稳），最后才是逐行进 Python（最灵活、最慢）。
 
@@ -7643,8 +8009,8 @@ tf         -> [7]
 
 | 写法 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| Polars `str.contains`（硬扫） | **11.3** | 11.1 |
-| Polars `split+explode+group_by`（倒排） | 87.9 | 85.5 |
+| Polars `str.contains`（硬扫） | **15.0** | 13.5 |
+| Polars `split+explode+group_by`（倒排） | 87.1 | 84.9 |
 
 口径：两个都是「找出正文里含 `parquet` 的文档」，返回命中条数；数据都在内存里，计时不含读盘，重复 5 次取中位数。
 
@@ -7955,14 +8321,14 @@ DuckDB 的 `lower()` 和 Polars 的 `str.to_lowercase()` 都认 Unicode，大部
 
 | 写法 | 用时 (ms) |
 | --- | --- |
-| DuckDB 读 parquet + `ORDER BY region`（默认，码点） | 456.7 |
-| DuckDB 读 parquet + `ORDER BY region COLLATE "zh_cn"` | 484.9 |
-| Polars 读 parquet + `sort("region")`（默认，码点） | 280.3 |
-| Polars 问 DuckDB 要排序键再自己排（拼音） | **274.3** |
+| DuckDB 读 parquet + `ORDER BY region`（默认，码点） | 455.7 |
+| DuckDB 读 parquet + `ORDER BY region COLLATE "zh_cn"` | 486.8 |
+| Polars 读 parquet + `sort("region")`（默认，码点） | 255.0 |
+| Polars 问 DuckDB 要排序键再自己排（拼音） | **293.4** |
 
-**ICU 排序比默认排序贵 1.06×**（484.9 / 456.7）—— 排序规则是**现成的**，代价只是排序时多算一个键。
+**ICU 排序比默认排序贵 1.07×**（486.8 / 455.7）—— 排序规则是**现成的**，代价只是排序时多算一个键。
 
-**出乎意料的一点**：Polars 侧「问 DuckDB 要排序键再自己排」这条路（274.3 ms）**和纯 Polars 排序（280.3 ms）基本一样快**，甚至比 DuckDB 自己那句 `ORDER BY ... COLLATE`（484.9 ms）还快。原因多半是 DuckDB → Arrow 的交接本身很便宜 —— 排序的活儿让给了 Polars。
+**出乎意料的一点**：Polars 侧「问 DuckDB 要排序键再自己排」这条路（293.4 ms）**和纯 Polars 排序（255.0 ms）基本一样快**，甚至比 DuckDB 自己那句 `ORDER BY ... COLLATE`（486.8 ms）还快。原因多半是 DuckDB → Arrow 的交接本身很便宜 —— 排序的活儿让给了 Polars。
 
 结论按测出来的数字说：
 
@@ -8069,7 +8435,7 @@ substring_grapheme    unicode                variant_normalize
 | `right_grapheme` | ✅ 有（`right_grapheme('abc', 2)` = `bc`） |
 | `substring_grapheme` | ✅ 有（`substring_grapheme('abc', 1, 2)` = `ab`） |
 
-Polars 2.1 的 `str` 命名空间一共 47 个方法，
+Polars 2.2 的 `str` 命名空间一共 48 个方法，
 里面带 `grapheme` 的有 **0** 个（一个都没有）。
 
 → **grapheme 是 DuckDB 独有的能力**，Polars 侧完全没有对应物。
@@ -8195,7 +8561,7 @@ Polars 那条是「兼容分解 + 剥标记」，覆盖面大得多，
 → DuckDB 的 `length_grapheme` 数的是**用户看到的字**：
 家庭 emoji = 1、国旗 = 1、肤色修饰 = 1、天城文合体字 = 1。
 
-→ **Polars 2.1 没有任何 grapheme 函数**（第 3 节实测过）：
+→ **Polars 2.2 没有任何 grapheme 函数**（第 3 节实测过）：
 它只有 `len_chars`（码点数）和 `len_bytes`（字节数），
 上面那一列 Polars 的数字全是码点数 —— 家庭 emoji 算 7 个。
 
@@ -8273,19 +8639,19 @@ Polars 用的是**完整映射**，真的给 `'SS'`（2 个字符）、`'FI'`（
 
 | 写法 | 做什么 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- | --- |
-| DuckDB `sum(length(s))` | 只测基线（不规范化） | 3.0 | 3.0 |
-| Polars `sum(len_chars)` | 只测基线（不规范化） | 2.1 | 2.1 |
-| DuckDB `nfc_normalize` | NFC 规范化 | 116.1 | 115.8 |
-| Polars `normalize('NFC')` | NFC 规范化 | **112.3** | 111.8 |
-| DuckDB `strip_accents` | 剥拉丁重音 | 115.4 | 115.2 |
-| Polars NFKD + 去组合标记 | NFKD 再剥标记 | 110.7 | 110.0 |
+| DuckDB `sum(length(s))` | 只测基线（不规范化） | 3.5 | 3.2 |
+| Polars `sum(len_chars)` | 只测基线（不规范化） | 2.4 | 2.2 |
+| DuckDB `nfc_normalize` | NFC 规范化 | 116.5 | 115.5 |
+| Polars `normalize('NFC')` | NFC 规范化 | **120.8** | 120.5 |
+| DuckDB `strip_accents` | 剥拉丁重音 | 115.9 | 114.7 |
+| Polars NFKD + 去组合标记 | NFKD 再剥标记 | 120.7 | 119.2 |
 
-→ **NFC 两边基本一个量级**：DuckDB 116.1 ms vs Polars 112.3 ms
-（各自的基线是 3.0 / 2.1 ms，规范化本身大约是基线的 **38.7× / 53.5×**）
+→ **NFC 两边基本一个量级**：DuckDB 116.5 ms vs Polars 120.8 ms
+（各自的基线是 3.5 / 2.4 ms，规范化本身大约是基线的 **33.3× / 50.3×**）
 
 → **strip_accents 那两行不是一回事，别拿它们比速度**：
-DuckDB 115.4 ms 做的是「拉丁重音剥离」，
-Polars 110.7 ms 做的是「NFKD 分解 + 剥标记」——
+DuckDB 115.9 ms 做的是「拉丁重音剥离」，
+Polars 120.7 ms 做的是「NFKD 分解 + 剥标记」——
 后者多做一整趟分解，而且**输出的字符串也不一样**（第 6 节）。
 
 → 口径说明：200,000 行、每行一条含中文 + 重音字母 + ZWJ emoji 的文本；
@@ -8303,7 +8669,7 @@ Polars 110.7 ms 做的是「NFKD 分解 + 剥标记」——
 4. **`strip_accents` ≠ NFKD + 去组合标记**：DuckDB 那个是拉丁重音剥离器，
    ﬁ/①/Ⅻ/ø/ß 原样不动；Polars 那条路把兼容字符也拆开了 —— 两边给出的键集合不一样。
 5. **grapheme 是 DuckDB 独有的能力**：`length_grapheme` / `substring_grapheme` /
-   `left_grapheme` / `right_grapheme` 都有，Polars 2.1 一个都没有 ——
+   `left_grapheme` / `right_grapheme` 都有，Polars 2.2 一个都没有 ——
    「取前 N 个字」在 Polars 侧做不到。
 6. **大小写映射会改长度**：`upper('ß')` 在 DuckDB 侧是 `'ẞ'`（1 字符），
    在 Polars 侧是 `'SS'`（2 字符）。拿 `upper(x)` 当去重键，两边结果不同。
@@ -8484,11 +8850,11 @@ IEEE 754 说「NaN 参与任何比较都是 false」，**两个引擎都没照 I
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果 |
 | --- | --- | --- | --- |
-| DuckDB `log10(v)` | 5.9 | 4.4 | 9441288.0397 |
-| DuckDB `log(v)` ← 其实是 log10 | 6.3 | 5.9 | 9441288.0397 |
-| DuckDB `ln(v)` | 3.7 | 3.1 | 21739369.0989 |
-| Polars `log10(v)` | 13.6 | 13.3 | 9441288.0397 |
-| Polars `log(v)` ← 其实是自然对数 | 13.4 | 13.3 | 21739369.0989 |
+| DuckDB `log10(v)` | 5.9 | 4.6 | 9441288.0397 |
+| DuckDB `log(v)` ← 其实是 log10 | 6.0 | 5.8 | 9441288.0397 |
+| DuckDB `ln(v)` | 3.8 | 3.7 | 21739369.0989 |
+| Polars `log10(v)` | 13.5 | 13.2 | 9441288.0397 |
+| Polars `log(v)` ← 其实是自然对数 | 13.1 | 13.0 | 21739369.0989 |
 
 > 口径：输入已物化成 parquet，两边读同一份数据；计时的只有「对这一列做对数再求和」这一步（不含读盘）。
 
@@ -8521,7 +8887,7 @@ DuckDB 里标着 `text_similarity` 分类的函数有 **8** 个：
 | `jaro_winkler_similarity` | DOUBLE | 相似度 0~1（**公共前缀加权**） |
 | `jaccard` | DOUBLE | 集合相似度 0~1 |
 
-Polars 侧：字符串命名空间一共 **47** 个方法，其中跟相似度/编辑距离相关的有 **0** 个；整个 Expr API（224 个方法）里也是 **0** 个。
+Polars 侧：字符串命名空间一共 **48** 个方法，其中跟相似度/编辑距离相关的有 **0** 个；整个 Expr API（225 个方法）里也是 **0** 个。
 
 > 不是「弱一点」，是**这一层不存在**。要用只能自己写。
 
@@ -8633,20 +8999,20 @@ Jaro 家族和 `jaccard` 也是字符级：
 
 > 阈值这件事**跟字节级还是字符级无关**，是阈值本身的问题：字符级距离 2 以内，两边确实只差 1 个字，但「多一个后缀」也正好差 2 个字。想要阈值真正有意义，得看**差的是不是同一处**，不能只看距离。
 
-### 5. Polars 侧只能手写，代价是 27.4×
+### 5. Polars 侧只能手写，代价是 27.8×
 
 20000 对「原串 + 改了一个字的串」（本机实测，**串行跑**）：
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果 |
 | --- | --- | --- | --- |
-| DuckDB `levenshtein`（内置，字符级） | 22.6 | 22.4 | 20000.0000 |
-| DuckDB `jaro_similarity`（内置，字符级） | 8.1 | 7.9 | 19168.2406 |
-| Polars `map_elements` 手写（字符级） | 618.1 | 617.3 | 20000.0000 |
-| Polars `map_elements` 手写（字节级） | 1625.2 | 1622.9 | 33792.0000 |
+| DuckDB `levenshtein`（内置，字符级） | 22.5 | 22.4 | 20000.0000 |
+| DuckDB `jaro_similarity`（内置，字符级） | 7.4 | 7.2 | 19168.2406 |
+| Polars `map_elements` 手写（字符级） | 625.2 | 623.4 | 20000.0000 |
+| Polars `map_elements` 手写（字节级） | 1652.4 | 1650.4 | 33792.0000 |
 
 > 口径：输入已物化成 parquet，两边读同一份数据；计时的只有「算这一列距离」这一步（不含读盘），重复取中位数。
 
-Polars 手写比 DuckDB 内置慢 **27.4×**。原因有三层：
+Polars 手写比 DuckDB 内置慢 **27.8×**（625.2 / 22.5）。原因有三层：
 
 - DuckDB 的 `levenshtein` 是**向量化**的 C++ 实现，一列算一列，线程池铺开；
 - `map_elements` 是**逐行**调用 Python 函数，每次都要跨一次 Python ↔ Rust 边界；
@@ -8779,16 +9145,24 @@ DuckDB 的 `EXPLAIN ANALYZE` 会直接报出扫了几个行组。两份数据内
 
 Polars 的 `scan_parquet` 有个 `use_statistics` 参数（默认 True），但**不告诉你**剪掉了多少 —— 没有等价的「Row Groups Scanned」。在这个接口上，能看到的只有「快了多少」。
 
-100 万行 / 49 个行组（本机实测，**串行跑**，重复 9 次取中位数）：
+100 万行 / 49 个行组（本机实测，**串行跑**，四种组合**交替**跑 9 轮取中位数；
+下面这张表是同一份代码连跑 5 遍后的中位数）：
 
 | 文件 | use_statistics | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- | --- |
 | 排好序 | True | **1.3** | 1.1 |
-| 排好序 | False | 3.6 | 3.0 |
-| 打乱 | True | 3.2 | 3.0 |
-| 打乱 | False | 3.0 | 2.6 |
+| 排好序 | False | 3.5 | 2.7 |
+| 打乱 | True | 3.3 | 2.8 |
+| 打乱 | False | 3.5 | 2.9 |
 
-排好序那份**开着快了 2.7 倍**（3.6 / 1.3）（49 个行组里 48 个能被 min/max 直接排除）；打乱那份**开不开基本没差别** —— 49 个行组的 min/max 挨个比了一遍，结果一个也剪不掉，那份检查的钱等于白花了。
+排好序那份**开着快了 2.7 倍**（3.5 / 1.3）（49 个行组里 48 个能被 min/max 直接排除）；打乱那份**开不开基本没差别**（3.3 vs 3.5 ms，比值 1.06×）—— 49 个行组的 min/max 挨个比了一遍，结果一个也剪不掉，但反正整个文件都得读，那份检查的钱小到测不出来。
+
+> 「基本没差别」不是猜的：这一档的单次样本分别落在 **2.6~6.0 ms** 和 **2.7~7.4 ms** 之间（5 轮重跑的合计区间），
+> 1.06× 的比值比样本本身的抖动还小 —— **比值小于噪声，就只能写「没差别」**。
+>
+> ⚠️ 这一条是被**重测**改掉的：先前按「先跑完 True 的 9 次、再跑 False 的 9 次」分组测，
+> 后跑的那组会吃到前一组刚把 page cache 焐热的便宜，读出来是「False 反而快 1.3 倍」。
+> 改成**交替**测之后，结论回到「没差别」。**谁先跑谁吃亏** —— 分组测出来的快慢是假的。
 
 > **机制是同一个**（zonemap 剪枝），只是 Polars 不告诉你内部发生了什么。
 
@@ -8799,19 +9173,19 @@ Polars 的 `scan_parquet` 有个 `use_statistics` 参数（默认 True），但*
 
 ### 5. 代价：剪枝到底值多少时间
 
-100 万行 / 49 个行组 / 40 MB 文件（本机实测，**串行跑**）：
+100 万行 / 49 个行组 / 40 MB 文件（本机实测，**串行跑**，七种实现**交替**跑）：
 
 | 实现 | 中位数 (ms) | 最快 (ms) | 结果 | 扫了几个行组 |
 | --- | --- | --- | --- | --- |
-| DuckDB 排好序 · 点查 | **3.5** | 3.3 | 32 | **1 / 49** |
-| DuckDB 打乱 · 点查 | 8.3 | 7.4 | 32 | 49 / 49 |
-| DuckDB 排好序 · 全表扫 | 15.5 | 13.8 | 32,000,000 | 49 / 49 |
-| Polars 排好序 · 点查 `use_statistics=True` | 2.9 | 2.6 | 32 | — |
-| Polars 排好序 · 点查 `use_statistics=False` | 5.3 | 5.0 | 32 | — |
-| Polars 打乱 · 点查 `use_statistics=True` | 6.0 | 4.5 | 32 | — |
-| Polars 排好序 · 全表扫 | 13.7 | 11.8 | 32,000,000 | — |
+| DuckDB 排好序 · 点查 | **4.0** | 3.9 | 32 | **1 / 49** |
+| DuckDB 打乱 · 点查 | 7.0 | 6.6 | 32 | 49 / 49 |
+| DuckDB 排好序 · 全表扫 | 15.9 | 14.6 | 32,000,000 | 49 / 49 |
+| Polars 排好序 · 点查 `use_statistics=True` | 3.1 | 2.9 | 32 | — |
+| Polars 排好序 · 点查 `use_statistics=False` | 7.2 | 4.7 | 32 | — |
+| Polars 打乱 · 点查 `use_statistics=True` | 6.1 | 4.9 | 32 | — |
+| Polars 排好序 · 全表扫 | 15.7 | 12.9 | 32,000,000 | — |
 
-> 口径：两边读同一份文件；查的都是 payload 列的总长度（**逼引擎真的去读数据页** —— 用 `count(*)` 的话在 parquet 上是元数据优化，根本不读数据，拿它当基准等于拿「没读」跟「读了」比）；计时的只有「这一条查询」本身，重复取中位数。共享开发机，单次数字会有抖动，看趋势。
+> 口径：两边读同一份文件；表里的数是同一份代码连跑 5 遍后每格取中位数；查的都是 payload 列的总长度（**逼引擎真的去读数据页** —— 用 `count(*)` 的话在 parquet 上是元数据优化，根本不读数据，拿它当基准等于拿「没读」跟「读了」比）；计时的只有「这一条查询」本身，七种实现**交替**跑，取中位数。共享开发机，单次数字会有抖动，看趋势。
 
 **剪枝省的是「读 + 解压」的钱**：排好序的点查只需要解开 1 个行组，打乱的点查要解开全部，全表扫更是要解开全部行组的全部行。差别不在「过滤」，在「压根没读那部分数据」。
 
@@ -8999,16 +9373,16 @@ DuckDB 2.0 里能单独关掉的优化器里，有两个跟「过滤下推」沾
 - DuckDB：关掉 `filter_pushdown`（过滤不进扫描节点，reader 拿不到谓词）
 - Polars：`use_statistics=False`（reader 拿不到统计）
 
-100 万行 / 8 个行组（本机实测，**串行跑**，重复 5 次取中位数；8 核共享开发机，load1 = 1.1）：
+100 万行 / 8 个行组（本机实测，**串行跑**，重复 5 次取中位数；8 核共享开发机，load1 = 1.9）：
 
 | 读法 | 中位数 (ms) | 最快 (ms) |
 | --- | --- | --- |
-| DuckDB `sum(id) WHERE id < 100`（下推 → 剪到 1/8 行组） | 2.7 | 2.6 |
-| DuckDB 同一条查询，关掉 `filter_pushdown`（8/8 行组） | 4.0 | 3.6 |
-| Polars `id < 100`，`use_statistics=True`（剪） | 2.6 | 2.4 |
-| Polars 同一条查询，`use_statistics=False`（不剪） | 3.4 | 2.8 |
+| DuckDB `sum(id) WHERE id < 100`（下推 → 剪到 1/8 行组） | 3.2 | 3.0 |
+| DuckDB 同一条查询，关掉 `filter_pushdown`（8/8 行组） | 4.9 | 3.6 |
+| Polars `id < 100`，`use_statistics=True`（剪） | 2.6 | 2.5 |
+| Polars 同一条查询，`use_statistics=False`（不剪） | 2.9 | 2.8 |
 
-→ DuckDB：不剪比剪慢 **1.48×**；Polars：不剪比剪慢 **1.31×**。
+→ DuckDB：不剪比剪慢 **1.53×**（4.9 / 3.2）；Polars：不剪比剪慢 **1.12×**（2.9 / 2.6）。
 
 → 计时能看出「快慢」，但**看不出「跳了哪几个行组」**：两边快慢的量级差不多
 （都是同一套 parquet + 同一套统计），可计时是个**连续量** —— 差 0.1ms 是「剪了」还是「没剪」？
@@ -9101,7 +9475,7 @@ Cannot attach "warehouse" - the database file "…/sales.duckdb" is already atta
 
 | 步骤 | 结果 |
 | --- | --- |
-| 子进程被 kill 后 `.wal` 还在吗 | 在（**约 7.5 KB**，实测 7559~7562 字节） |
+| 子进程被 kill 后 `.wal` 还在吗 | 在（**约 7.5 KB**，实测 7560 字节） |
 | 下次打开这个文件 | **自动回放 WAL，读到 900 行** |
 | 回放之后 `.wal` 还在吗 | 不在了（已并进主文件） |
 
@@ -9561,18 +9935,18 @@ DuckDB 给 `percent_rank` = **0.0**（不是 NaN、不是除零报错）。
 
 | 函数 | Polars 侧写法 | DuckDB 中位 | Polars 中位 | Polars / DuckDB |
 | --- | --- | --- | --- | --- |
-| `row_number` | `cum_count().over(g, order_by=v)` | 16.4 ms | 7.1 ms | 0.43× |
-| `rank` | `rank('min').over(g, order_by=v)` | 15.2 ms | 5.0 ms | 0.33× |
-| `dense_rank` | `rank('dense').over(g, order_by=v)` | 15.5 ms | 6.4 ms | 0.41× |
-| `percent_rank` | 手搓：`(rank−1)/(n−1)` | 15.1 ms | 8.6 ms | 0.57× |
-| `cume_dist` | 手搓：`rank('max')/n` | 15.4 ms | 8.3 ms | 0.54× |
-| `ntile(4)` | 手搓：`(cum_count−1)*4÷n +1` | 16.5 ms | 8.6 ms | 0.52× |
+| `row_number` | `cum_count().over(g, order_by=v)` | 15.0 ms | 6.3 ms | 0.42× |
+| `rank` | `rank('min').over(g, order_by=v)` | 14.9 ms | 5.7 ms | 0.38× |
+| `dense_rank` | `rank('dense').over(g, order_by=v)` | 16.3 ms | 8.0 ms | 0.49× |
+| `percent_rank` | 手搓：`(rank−1)/(n−1)` | 15.6 ms | 9.6 ms | 0.61× |
+| `cume_dist` | 手搓：`rank('max')/n` | 15.1 ms | 8.1 ms | 0.54× |
+| `ntile(4)` | 手搓：`(cum_count−1)*4÷n +1` | 16.3 ms | 11.3 ms | 0.69× |
 
 > 口径：同一份数据（Polars 造，Arrow 零拷贝灌进 DuckDB），
 > 两边**交错**跑 3 轮取中位数和最快（避免「谁先跑谁吃亏」）。
 > 共享开发机，单次数字会抖，看趋势。
 
-**6 个函数 Polars 全部更快，差距在 0.33~0.57 倍之间** —— 排名本身不是瓶颈
+**6 个函数 Polars 全部更快，差距在 0.38~0.69 倍之间** —— 排名本身不是瓶颈
 （Polars 侧是原生算子，DuckDB 侧要过一遍通用窗口框架）。
 手搓的那三个（percent_rank / cume_dist / ntile）差距最小，
 因为公式本身要算好几遍 `rank` —— **越依赖手搓公式，越追不上现成函数**。
@@ -9735,10 +10109,10 @@ to_numpy() 之后：  big_int = 9007199254740992.0          big_int_clean = 9007
 
 | 通道 | DuckDB 中位 | Polars 中位 | 比值（Polars / DuckDB） |
 | --- | --- | --- | --- |
-| Arrow 表 | 18.2 ms | 9.9 ms | 0.54× |
-| numpy | 26.9 ms | 65.8 ms | **2.45×** |
-| Python 元组 | 178.0 ms | 181.1 ms | 1.02× |
-| Python 字典 | 354.7 ms | 332.9 ms | 0.94× |
+| Arrow 表 | 17.0 ms | 9.9 ms | 0.58× |
+| numpy | 27.5 ms | 63.3 ms | **2.30×** |
+| Python 元组 | 181.5 ms | 188.4 ms | 1.04× |
+| Python 字典 | 357.7 ms | 335.6 ms | 0.94× |
 
 体积（同一个结果，不同包装）：
 
@@ -9758,16 +10132,16 @@ to_numpy() 之后：  big_int = 9007199254740992.0          big_int_clean = 9007
 
 三条结论：
 
-1. **通道之间的差距是量级上的，跨引擎的差距是零头。** Arrow 18.2 ms 对字典 354.7 ms —— 差 19 倍以上；
-   而同一个通道上两个引擎的差距，除了 numpy 那条之外都在 **1.1 倍以内**
-   （元组那一条几乎一模一样：178.0 vs 181.1 ms）。
+1. **通道之间的差距是量级上的，跨引擎的差距是零头。** Arrow 17.0 ms 对字典 357.7 ms —— 差 21 倍以上；
+   而同一个通道上两个引擎的差距，除了 numpy 那条之外都在 **2 倍以内**
+   （元组那一条几乎一模一样：181.5 vs 188.4 ms）。
    **选通道比选引擎重要得多。**
 2. **两个引擎内部都是「dict 比 tuple 贵」**：DuckDB 2.0×、Polars 1.8× ——
    dict 每个键都要一个 PyObject 外加哈希表，tuple 是连续的一块。
-3. **Arrow 通道 DuckDB 比 Polars 慢**（18.2 vs 9.9 ms，差 8.3 ms）——
+3. **Arrow 通道 DuckDB 比 Polars 慢**（17.0 vs 9.9 ms，差 7.1 ms）——
    DuckDB 得先从自己的列存格式转成 Arrow，Polars 本来就活在 Arrow 里。
 
-**唯一反过来的通道是 numpy**：Polars 65.8 ms vs DuckDB 26.9 ms（慢 2.4 倍）。
+**唯一反过来的通道是 numpy**：Polars 63.3 ms vs DuckDB 27.5 ms（慢 2.3 倍）。
 原因是这份 parquet 里有 DECIMAL 列 —— Polars 的 `to_numpy()` 退成 `object` dtype，
 每一格都得装箱成一个 Python 对象；DuckDB 把 DECIMAL 转成 float64，代价小得多，
 但**精度丢了**（见上一节）。**「快」和「准」在这里是二选一。**
@@ -9816,10 +10190,10 @@ use con.sql(query).to_arrow_table() instead.
 
 | 写法 | 耗时 |
 | --- | --- |
-| `con.execute(sql).to_arrow_table()`（DuckDB 会警告的那条） | 12.8 ms |
-| `con.sql(sql).to_arrow_table()`（DuckDB 推荐的那条） | 12.9 ms |
+| `con.execute(sql).to_arrow_table()`（DuckDB 会警告的那条） | 13.6 ms |
+| `con.sql(sql).to_arrow_table()`（DuckDB 推荐的那条） | 13.8 ms |
 
-差 **−0.1 ms** —— **在这个行数下，那份额外的拷贝淹没在噪声里了**（±1 ms 量级）。
+差 **−0.2 ms** —— **在这个行数下，那份额外的拷贝淹没在噪声里了**（±1 ms 量级）。
 
 这是本项目里少数几个「测不出差别」的结论，如实记下来：
 **拷贝确实存在**（DuckDB 自己会警告），但在这个规模上它的**时间**代价量不出来；
@@ -9830,8 +10204,8 @@ use con.sql(query).to_arrow_table() instead.
 
 | 文件 | `execute()` | `sql()` | 谁快 |
 | --- | --- | --- | --- |
-| 1 个行组（15.1 MB） | 106.4 ms | 148.6 ms | `execute()` 快 1.40× |
-| 8 个行组（18.8 MB） | 48.4 ms | 37.6 ms | `sql()` 快 1.29× |
+| 1 个行组（15.1 MB） | 109.0 ms | 151.5 ms | `execute()` 快 1.39× |
+| 8 个行组（18.8 MB） | 45.6 ms | 36.9 ms | `sql()` 快 1.24× |
 
 **两条路的结果完全一样**，快慢取决于文件的行组数 ——
 **别照着警告改代码，也别照着某一次测量改代码。**
@@ -9873,26 +10247,28 @@ DuckDB、Polars、pyarrow，外加可选的 carquet（第三方纯 C 的 Parquet
 
 | reader | 冷进程（中位） | 热进程第 2 次 | 热进程第 3 次 | 对账 |
 | --- | --- | --- | --- | --- |
-| DuckDB | 118.5 | 107.0 | 109.2 | ✅ |
-| Polars | 101.2 | 45.6 | 63.6 | ✅ |
-| pyarrow | 112.0 | 35.0 | 35.8 | ✅ |
-| carquet | 64.2 | 40.1 | 45.8 | ✅ |
+| DuckDB | 128.3 | 113.1 | 103.7 | ✅ |
+| Polars | 67.5 | 25.6 | 22.7 | ✅ |
+| pyarrow | 116.3 | 34.7 | 38.4 | ✅ |
+| carquet | 74.2 | 43.8 | 37.9 | ✅ |
+
+> 口径：同一份代码连跑 5 遍，上表每格再取一次中位数；本节下面几张表同理。
 
 口径是这样定的（不写清楚，下面每个数字都没法解释）：
 
 - **冷进程** = 每次测量起一个新进程、只读一次，取中位数。
   必须另起进程：同一个进程里重复读同一个文件，各 reader 都会吃到自己的内部缓存
-  （pyarrow 实测首读 112 ms、第二次 35 ms —— 差的不是 IO，是缓存命中）。
+  （pyarrow 实测首读 116 ms、第二次 35 ms —— 差的不是 IO，是缓存命中）。
 - **热进程** = 同一个进程里连读三次，这里列第 2、3 次。
 - **端点** = 各自「物化好的内存表」（DuckDB 取它的 Arrow 导出）。
 - **对账** = 跟 pyarrow 读出来的逐列比（数值列比和，字符串/时间戳列逐值比）——
   四个 reader 读出来的数据**逐列一致**。
 
 **结论**：光「读 parquet」这一件事，四个 reader × 冷热两种进程状态，
-实测跨度 **15 ms ~ 1513 ms**（最慢的是 DuckDB 的 `fetchall()`，一百万行变 python 元组），
-**差 101 倍**。报一个「读 parquet 花了 X ms」而不说口径，等于没报。
+实测跨度 **15 ms ~ 1535 ms**（最慢的是 DuckDB 的 `fetchall()`，一百万行变 python 元组），
+**差 102 倍**。报一个「读 parquet 花了 X ms」而不说口径，等于没报。
 （最快的那 15 ms 是 `.arrow()` 那个**惰性**端点 —— 数据还没解码，
-它跟最慢那头的 1513 ms 本来就不是一件事，这也正是「口径」两个字的意思。）
+它跟最慢那头的 1535 ms 本来就不是一件事，这也正是「口径」两个字的意思。）
 
 ### 2. 「读 parquet 慢」经常是**物化**慢
 
@@ -9900,10 +10276,10 @@ DuckDB 自己的 profiler 把账拆得很清楚（`SELECT * FROM read_parquet(..
 
 | 阶段 | 耗时 (ms) | 占比 |
 | --- | --- | --- |
-| 扫 parquet（TABLE_SCAN） | 52.2 | 32% |
-| 收集结果（RESULT_COLLECTOR） | 96.1 | 58% |
-| 转 Arrow（墙钟减去前两项） | 16.0 | 10% |
-| **合计墙钟** | **164.3** | 100% |
+| 扫 parquet（TABLE_SCAN） | 52.0 | 32% |
+| 收集结果（RESULT_COLLECTOR） | 95.8 | 60% |
+| 转 Arrow（墙钟减去前两项） | 13.9 | 8% |
+| **合计墙钟** | **163.2** | 100% |
 
 **扫 parquet 只占三成**，剩下七成是「把结果变成你要的那个东西」。
 
@@ -9911,9 +10287,9 @@ DuckDB 自己的 profiler 把账拆得很清楚（`SELECT * FROM read_parquet(..
 
 | 线程数 | 扫 parquet (ms) |
 | --- | --- |
-| 1 | 55.8 |
-| 2 | 52.3 |
-| 4 | 51.7 |
+| 1 | 53.0 |
+| 2 | 52.2 |
+| 4 | 52.5 |
 | 8 | 51.4 |
 
 原因：parquet 的扫描是**按行组并行**的 —— 这份文件只有 1 个行组，
@@ -9923,11 +10299,11 @@ DuckDB 自己的 profiler 把账拆得很清楚（`SELECT * FROM read_parquet(..
 
 | 物化端点 | 耗时 (ms) |
 | --- | --- |
-| `.arrow()`（惰性流，数据还没解码） | 14.9 |
-| `sql().to_arrow_table()` | 150.5 |
-| `execute().to_arrow_table()` | 111.1 |
-| `.pl()`（交 polars） | 158.8 |
-| `fetchall()`（python 元组） | 1512.5 |
+| `.arrow()`（惰性流，数据还没解码） | 15.0 |
+| `sql().to_arrow_table()` | 152.6 |
+| `execute().to_arrow_table()` | 113.4 |
+| `.pl()`（交 polars） | 157.6 |
+| `fetchall()`（python 元组） | 1535.0 |
 
 - `.arrow()` 在 DuckDB 2.0 里返回的是 **RecordBatchReader**（惰性流），
   数据还没解码 —— **不能拿它报「读文件花了多久」**；
@@ -9938,12 +10314,12 @@ DuckDB 自己的 profiler 把账拆得很清楚（`SELECT * FROM read_parquet(..
 
 | reader | 初始化 (ms) | 之后的读 (ms) | 合计 (ms) |
 | --- | --- | --- | --- |
-| DuckDB | 38.8 | 132.7 | 171.5 |
-| Polars | 0.3 | 92.3 | 92.6 |
-| pyarrow | 0.8 | 105.7 | 106.5 |
-| carquet | 17.1 | 57.9 | 75.0 |
+| DuckDB | 29.3 | 143.8 | 177.8 |
+| Polars | 0.3 | 72.9 | 73.2 |
+| pyarrow | 2.6 | 177.7 | 178.5 |
+| carquet | 19.1 | 51.4 | 70.1 |
 
-读一个只有 1 万行的小文件时，DuckDB 那 38.8 ms 的初始化就盖过读本身 ——
+读一个只有 1 万行的小文件时，DuckDB 那 29.3 ms 的初始化就盖过读本身 ——
 **「第一次打开这个文件」和「第二个文件」不是一个量级的成本。**
 
 ### 3. 行组数决定谁能用上并行
@@ -9952,17 +10328,18 @@ DuckDB 自己的 profiler 把账拆得很清楚（`SELECT * FROM read_parquet(..
 
 | reader | 1 个行组 (ms) | 8 个行组 (ms) | 拆开后 |
 | --- | --- | --- | --- |
-| DuckDB | 101.3 | 47.4 | **快 2.1×** |
-| Polars | 59.6 | 16.8 | **快 3.6×** |
-| pyarrow | 37.2 | 29.4 | 快 1.3× |
-| carquet | 36.5 | 39.1 | **慢 1.1×** |
+| DuckDB | 107.1 | 48.5 | **快 2.2×** |
+| Polars | 28.7 | 21.3 | 快 1.3× |
+| pyarrow | 39.8 | 28.4 | 快 1.4× |
+| carquet | 41.2 | 43.1 | 没变 |
 
 - **变快** = 它的并行粒度是**行组**，行组一多就吃上多核（DuckDB、Polars）；
-- **变慢** = 单线程 SIMD（carquet）吃不到并行红利，还多读了字节。
+- **没变 / 变慢** = 单线程 SIMD（carquet）吃不到并行红利，还多读了字节。
 
 ⚠️ 这里有个容易被忽略的代价：**文件变大了**（15.1 MB → 18.8 MB）。
 ZSTD 是**按行组独立压缩**的，行组切碎就没有冗余可压 ——
-所以拆行组本质是**拿文件体积换并行**：多核的 reader 净赚，单线程的 reader 净亏。
+所以拆行组本质是**拿文件体积换并行**：多核的 reader 净赚，单线程的 reader 没占到便宜
+（中位数 41.2 → 43.1，幅度在噪声里；5 轮重跑里有 4 轮是变慢的）。
 
 ### 4. 顺带一个反直觉：连「用哪个 API」都会被行组数翻转
 
@@ -9977,8 +10354,8 @@ use con.sql(query).to_arrow_table() instead.
 
 | 文件 | `execute().to_arrow_table()` | `sql().to_arrow_table()` | 谁快 |
 | --- | --- | --- | --- |
-| 1 个行组 | 106.4 ms | 148.6 ms | `execute()` 快 1.40× |
-| 8 个行组 | 48.4 ms | 37.6 ms | `sql()` 快 1.29× |
+| 1 个行组 | 109.0 ms | 151.5 ms | `execute()` 快 1.39× |
+| 8 个行组 | 45.6 ms | 36.9 ms | `sql()` 快 1.24× |
 
 两条路的**结果完全一样**。**别照着警告改代码，也别照着某一次测量改代码。**
 （`materialize_demo.py` 里也测了同一件事，那是另一个规模、更窄的表。）
@@ -9991,7 +10368,7 @@ use con.sql(query).to_arrow_table() instead.
 3. **行组数是选 reader 之前必须看的第一个数。** 1 个行组的文件和 8 个行组的文件，
    能用的 reader 根本不是同一批。
 4. **「列式」还是那个结论，但更精确了一层。** 差的不只是格式（Parquet vs CSV vs `.duckdb`），
-   还有 **reader** —— 同一个格式，换个 reader 能差 3.0 倍。
+   还有 **reader** —— 同一个格式，换个 reader 能差 4.6 倍。
    引擎之间的比较（前面的 demo）只是这个问题的一半。
 5. **carquet 是可选加彩，不是必须。** 它的强项（mmap 零拷贝）在 ZSTD + 字典编码的文件上吃不到；
    它是第三方 0.x 的纯 C 库，进依赖要掂量。
@@ -10006,7 +10383,7 @@ use con.sql(query).to_arrow_table() instead.
 
 | 层 | 实测值 | 谁管它 |
 | --- | --- | --- |
-| 发行版 | pyarrow 26.0.1 / polars 2.1.0 / duckdb 2.0.1 | 各自独立，谁也不约束谁 |
+| 发行版 | pyarrow 26.0.1 / polars 2.2.0 / duckdb 2.0.1 | 各自独立，谁也不约束谁 |
 | 磁盘格式版本 | 文件格式 **4 (V5)**；body 消息 **V1~V5** | Arrow 规范 |
 | ABI（C Data Interface） | `struct ArrowSchema` / `struct ArrowArray` 里**没有 version 字段** | C Data Interface 规范 |
 
@@ -10053,7 +10430,7 @@ struct ArrowSchema {
    这就是不需要版本协商也能安全共享的原因。
 3. **入口统一** —— 见下一节。
 
-本仓库三个库的版本差得很远（**26.0.1 / 2.1.0 / 2.0.1**），照样互通 ——
+本仓库三个库的版本差得很远（**26.0.1 / 2.2.0 / 2.0.1**），照样互通 ——
 靠的是上面这三条，不是靠版本对齐。
 
 ### 3. 共同的入口是 `__arrow_c_stream__`，不是 `__arrow_c_array__`
@@ -10108,10 +10485,10 @@ struct ArrowSchema {
 
 ### 5. 三个框架，三种性格
 
-12 种 Arrow 类型，分别过 pyarrow（参考实现）、polars 2.1、duckdb 2.0
+12 种 Arrow 类型，分别过 pyarrow（参考实现）、polars 2.2、duckdb 2.0
 （实测；跑在**子进程**里 —— polars 对新类型会触发 Rust panic，在主进程里炸掉会连累整个 demo）：
 
-| Arrow 类型 | pyarrow（参考） | polars 2.1 | duckdb 2.0 | 值 |
+| Arrow 类型 | pyarrow（参考） | polars 2.2 | duckdb 2.0 | 值 |
 | --- | --- | --- | --- | --- |
 | int64 | int64 | int64 ✅ | int64 ✅ | ✅ |
 | string | string | large_string ⚠ | string ✅ | ✅ |
@@ -10138,7 +10515,7 @@ struct ArrowSchema {
 
 **硬断**（实测原文）：
 
-- polars 2.1 根本不认 Arrow 26 的新类型：
+- polars 2.2 根本不认 Arrow 26 的新类型：
   - `decimal256` → `PanicException: operator does not support primitive Int256`
   - `run_end_encoded` → `ComputeError: The datatype "+r" is still not supported in Rust implementation`
   - `list_view` → `ComputeError: The datatype "+vl" is still not supported in Rust implementation`
@@ -10151,7 +10528,7 @@ struct ArrowSchema {
 
 **改型** —— 谁改了型，改成了什么：
 
-| Arrow 类型 | polars 2.1 | duckdb 2.0 |
+| Arrow 类型 | polars 2.2 | duckdb 2.0 |
 | --- | --- | --- |
 | string | string → large_string | —— |
 | large_string | —— | large_string → string |
@@ -10353,6 +10730,7 @@ duckdb-polars-demo/
 │   ├── temporal_demo.py    # 时间分桶：closed / label / every / period 四个旋钮，三个会静默改数
 │   ├── unicode_demo.py     # Unicode 文本：规范等价性 / 规范化工具箱 / grapheme cluster
 │   ├── json_full_demo.py   # JSON 扩展全特性：57 个函数逐个点名 + 覆盖自检
+│   ├── polars_sql_demo.py  # Polars 自带的 SQL：2.2 补上的 DML / 视图 / 宏 / frame / PIVOT，逐条跟 DuckDB 对账
 │   └── benchmark.py        # 计时 + 等价性校验
 └── scripts/
     ├── bench.sh            # 一键跑完整流程

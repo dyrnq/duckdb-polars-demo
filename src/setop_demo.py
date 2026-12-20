@@ -299,13 +299,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_med = statistics.median(duck_times)
     polars_med = statistics.median(polars_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_ms = f"{duck_med * 1000:.1f}"
+    polars_ms = f"{polars_med * 1000:.1f}"
 
     print(f"\n{'引擎':<26}{'中位数 (ms)':>14}{'最快 (ms)':>14}")
     print("-" * 54)
-    print(f"{'DuckDB EXCEPT':<26}{duck_med * 1000:>14.1f}{min(duck_times) * 1000:>14.1f}")
-    print(f"{'Polars anti join':<26}{polars_med * 1000:>14.1f}{min(polars_times) * 1000:>14.1f}")
+    print(f"{'DuckDB EXCEPT':<26}{duck_ms:>14}{min(duck_times) * 1000:>14.1f}")
+    print(f"{'Polars anti join':<26}{polars_ms:>14}{min(polars_times) * 1000:>14.1f}")
     if polars_med > 0:
-        print(f"\nDuckDB / Polars = {duck_med / polars_med:.2f}×（中位数口径）")
+        print(f"\nDuckDB / Polars = {float(duck_ms) / float(polars_ms):.2f}×（中位数口径）")
 
     print("\n口径：输入已物化，计时的只有「集合运算 + 结果物化」。")
     print("注意 EXCEPT 内部要去重，而 anti join 不用 —— 两边干的活并不完全一样。")

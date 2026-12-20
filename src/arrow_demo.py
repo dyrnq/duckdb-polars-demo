@@ -5,7 +5,7 @@
 
   1. 「Arrow 的版本」其实是**三层**，各管各的：发行版、磁盘格式版本、ABI。
   2. **ABI 里根本没有版本号** —— 共享靠的是「布局不变 + 所有权回调」，
-     不是靠版本协商。所以三个框架版本差得很远（26.0.1 / 2.1.0 / 2.0.1）照样互通。
+     不是靠版本协商。所以三个框架版本差得很远（26.0.1 / 2.2.0 / 2.0.1）照样互通。
   3. 跨框架的共同入口是 `__arrow_c_stream__`（**不是** `__arrow_c_array__`）。
   4. **零拷贝有边界**：定宽列过 polars 是真零拷贝（而且地址稳定），
      字符串列**每次导出都重建缓冲区**；
@@ -151,7 +151,7 @@ def sec1_distributions() -> None:
         f"duckdb {duckdb.__version__}  ·  Python {sys.version.split()[0]}"
     )
     print()
-    print("这一层**没有任何兼容性保证**：pyarrow 26 和 polars 2.1 各自升级，")
+    print(f"这一层**没有任何兼容性保证**：pyarrow 26 和 polars {pl.__version__} 各自升级，")
     print("duckdb 也不看 pyarrow 的版本号。它们之间唯一的共同语言是下面两层。")
     print()
     print("本机实测：这三个版本**同时在跑**，后面的每一条结论都是在")
@@ -660,7 +660,13 @@ def sec6_types() -> None:
             ]
         )
     print_table(
-        ["Arrow 类型", "pyarrow（参考）", "polars 2.1", f"duckdb {duckdb.__version__}", "值"],
+        [
+            "Arrow 类型",
+            "pyarrow（参考）",
+            f"polars {pl.__version__}",
+            f"duckdb {duckdb.__version__}",
+            "值",
+        ],
         rows,
         ["<", "<", "<", "<", ">"],
     )
@@ -1068,8 +1074,9 @@ def conclusion() -> None:
     print("   ABI 层**根本没有版本号**。")
     print()
     print("2. **共享不是靠版本对齐，是靠约定。** 布局标准化 + `release` 回调移交所有权，")
-    print("   再加上统一的 `__arrow_c_stream__` 入口 —— 这三样让 pyarrow 26 / polars 2.1 /")
-    print(f"   duckdb {duckdb.__version__} 互相传数据毫无障碍，版本差多远都不影响。")
+    print("   再加上统一的 `__arrow_c_stream__` 入口 —— 这三样让 pyarrow 26 /")
+    print(f"   polars {pl.__version__} / duckdb {duckdb.__version__} 互相传数据毫无障碍，")
+    print("   版本差多远都不影响。")
     print()
     print("3. **零拷贝是列的性质，不是 DataFrame 的性质。** 定宽列过 polars 地址不变")
     print("   （连续两次导出还是同一块）；字符串列**每次导出都重建缓冲区**；")

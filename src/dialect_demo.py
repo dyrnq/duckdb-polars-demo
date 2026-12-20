@@ -282,7 +282,7 @@ def scenario_recursive_cte(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_dml(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 8 · 改数据：只有 DuckDB 侧能原地 UPDATE/DELETE")
+    section("场景 8 · 改数据：DataFrame API 只有 DuckDB 侧能原地 UPDATE/DELETE")
 
     con.execute("CREATE TABLE t AS SELECT * FROM edge")
     before = con.sql("SELECT count(*) FROM t WHERE category IS NULL").fetchall()[0][0]
@@ -304,8 +304,22 @@ def scenario_dml(con: duckdb.DuckDBPyConnection) -> None:
     )
 
     print("\n差异：DuckDB 支持 UPDATE/DELETE/INSERT，能当事务型数据库用；")
-    print("       Polars 没有原地修改，一切都是「表达式 -> 新表」。")
+    print("       Polars 的 DataFrame 没有原地修改，一切都是「表达式 -> 新表」。")
     print("       需要落盘修改时，Polars 侧是 write_parquet 覆盖写，DuckDB 侧是就地改。")
+
+    # Polars 2.2 起，SQL 方言（SQLContext）里也有 DML 了 —— 但那是另一套东西，
+    # 拿它跟 DuckDB 的 DML 比之前，先把差的说清楚。
+    ctx = pl.SQLContext()
+    ctx.register("t", EDGE.clone())
+    try:
+        ctx.execute("delete from t where qty < 2")
+        left = ctx.execute("select count(*) from t", eager=True).rows()[0][0]
+        print(f"\nPolars 2.2 的 SQL 方言（SQLContext）里 DELETE 能跑：删完剩 {left} 行。")
+        print("       但它**没有主键、没有事务、没有 RETURNING、没有 ON CONFLICT** ——")
+        print("       插重复 id 不报错，而 DuckDB 直接抛 ConstraintException。")
+        print("       详细对账见 polars_sql_demo.py。")
+    except Exception as exc:
+        print(f"\nPolars 2.2 的 SQL 方言（SQLContext）里 DELETE 报错：{type(exc).__name__}: {exc}")
 
 
 def main() -> None:

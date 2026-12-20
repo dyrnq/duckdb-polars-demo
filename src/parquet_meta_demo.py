@@ -686,23 +686,36 @@ def scenario_polars_side(
         + common.pad_left("最快 (ms)", 12)
     )
     print("  " + "-" * 58)
+    # 四种组合**交替**着测：先把 True 的 9 次跑完再跑 False 的，
+    # 后跑的那组会吃到「前一组刚把缓存/page cache 焐热」的便宜，
+    # 差值一大就能把「谁先跑谁吃亏」误读成「这个开关更慢」。
+    combos = [
+        (tag, path, use_stats)
+        for tag, path in (("排好序", sorted_path), ("打乱", shuffled_path))
+        for use_stats in (True, False)
+    ]
+    for _tag, _path, _use in combos:
+        pol_time(_path, _use)  # 预热
+    samples: dict[tuple[str, bool], list[float]] = {(_t, _u): [] for _t, _p, _u in combos}
+    for _ in range(9):
+        for _tag, _path, _use in combos:
+            samples[(_tag, _use)].append(pol_time(_path, _use))
     timings: dict[tuple[str, bool], float] = {}
-    for tag, path in (("排好序", sorted_path), ("打乱", shuffled_path)):
-        for use_stats in (True, False):
-            pol_time(path, use_stats)
-            times = [pol_time(path, use_stats) for _ in range(9)]
-            med = statistics.median(times) * 1000
-            timings[(tag, use_stats)] = med
-            print(
-                "  "
-                + common.pad(tag, 12)
-                + common.pad(str(use_stats), 20)
-                + common.pad_left(f"{med:.1f}", 14)
-                + common.pad_left(f"{min(times) * 1000:.1f}", 12)
-            )
+    for tag, _path, use_stats in combos:
+        times = samples[(tag, use_stats)]
+        med = statistics.median(times) * 1000
+        timings[(tag, use_stats)] = med
+        print(
+            "  "
+            + common.pad(tag, 12)
+            + common.pad(str(use_stats), 20)
+            + common.pad_left(f"{med:.1f}", 14)
+            + common.pad_left(f"{min(times) * 1000:.1f}", 12)
+        )
     print()
     print(
-        f"  口径：点查 v = {mid}，扫同一份文件，计时的是「过滤 + 计数」这一段，重复 9 次取中位数。"
+        f"  口径：点查 v = {mid}，扫同一份文件，计时的是「过滤 + 计数」这一段，"
+        f"四种组合**交替**跑 9 轮取中位数。"
     )
     print()
     print("  → 跟 DuckDB 的「Row Groups Scanned」完全对得上：")
@@ -717,12 +730,21 @@ def scenario_polars_side(
     print(f"    打乱：True {z_true:.1f} ms vs False {z_false:.1f} ms —— ")
     if z_ratio > 1.15:
         print(f"    **不但没快，反而慢了 {z_ratio:.1f} 倍**：")
+        print("    49 个行组的 min/max 挨个比了一遍，结果一个也剪不掉，")
+        print("    那份检查的钱等于白花了。")
     elif z_ratio < 0.87:
         print(f"    **快了 {1 / z_ratio:.1f} 倍**（但远不如排好序那份）：")
     else:
-        print("    **开不开基本没差别**：")
-    print("    49 个行组的 min/max 挨个比了一遍，结果一个也剪不掉，")
-    print("    那份检查的钱等于白花了。")
+        print(f"    **开不开基本没差别**（比值 {z_ratio:.2f}×，在噪声里）：")
+        print(
+            f"    （两边的单次样本分别落在 {min(samples[('打乱', True)]) * 1000:.1f}~"
+            f"{max(samples[('打乱', True)]) * 1000:.1f} ms 和 "
+            f"{min(samples[('打乱', False)]) * 1000:.1f}~"
+            f"{max(samples[('打乱', False)]) * 1000:.1f} ms，"
+            "比值比样本本身的抖动还小）"
+        )
+        print("    49 个行组的 min/max 挨个比了一遍，结果一个也剪不掉 ——")
+        print("    但反正整个文件都得读，那份检查的钱小到测不出来。")
     print("    **机制是同一个**（zonemap 剪枝），只是 Polars 不告诉你内部发生了什么。")
     print()
     print("  **Polars 侧能内省什么**：")
@@ -876,14 +898,20 @@ def scenario_performance(
         + common.pad_left("扫了几个行组", 16)
     )
     print("  " + "-" * 108)
-    for label, fn, rg_sql in results:
-        fn()
-        times: list[float] = []
-        value = None
-        for _ in range(repeat):
+    # 七种实现**交替**着跑：谁先跑谁占便宜（page cache 刚焐热、
+    # 线程池刚热身），分组跑会把「顺序」误读成「实现快慢」。
+    for _label, _fn, _rg in results:
+        _fn()  # 预热
+    samples: list[list[float]] = [[] for _ in results]
+    values: list[object] = [None] * len(results)
+    for _ in range(repeat):
+        for i, (_label, fn, _rg) in enumerate(results):
             t0 = time.perf_counter()
-            value = fn()
-            times.append(time.perf_counter() - t0)
+            values[i] = fn()
+            samples[i].append(time.perf_counter() - t0)
+    for i, (label, _fn, rg_sql) in enumerate(results):
+        times = samples[i]
+        value = values[i]
         rg_text = "—"
         if rg_sql is not None:
             got = row_groups_scanned(con, rg_sql)
@@ -902,7 +930,7 @@ def scenario_performance(
     print("  口径：输入已物化成 parquet，两边读同一份文件；")
     print("  查的都是 payload 列的总长度（逼引擎真的去读数据页，")
     print("  用 count(*) 的话在 parquet 上是元数据优化，根本不读数据）；")
-    print("  计时的只有「这一条查询」本身，重复取中位数。")
+    print("  计时的只有「这一条查询」本身，七种实现**交替**跑，取中位数。")
     print("  共享开发机，单次数字会有抖动，看趋势。")
     print()
     print("  → **剪枝省的是「读 + 解压」的钱**：")

@@ -78,7 +78,7 @@ CITIES = ["杭州", "北京", "上海", "成都", "深圳"]
 EVENTS = ["click", "view", "purchase"]
 
 # Polars 侧对每个函数的对应物 —— 没有的就写「无」。
-# 这张表是**查过 Polars 2.1 的 API 表面**得出的，不是印象：
+# 这张表是**查过 Polars 2.2 的 API 表面**得出的，不是印象：
 #   pl 下跟 json 有关的只有 json_normalize / read_json / read_ndjson / scan_ndjson，
 #   字符串命名空间里跟 json 有关的只有 json_decode / json_path_match，
 #   DataFrame 上只有 write_json / write_ndjson。
@@ -802,7 +802,8 @@ def scenario_build(con) -> None:
     print("Polars 侧：没有 JSON 构造器。")
     print("  造 JSON 只能自己拼字符串（f-string 或 pl.concat_str），")
     print("  改 JSON 只能 json_decode 成 struct → 改 → 再 json_encode ——")
-    print("  而 Polars 2.1 连 str.json_encode 都没有（只有 DataFrame.write_json / write_ndjson）。")
+    print(f"  而 Polars {pl.__version__} 连 str.json_encode 都没有")
+    print("  （只有 DataFrame.write_json / write_ndjson）。")
 
 
 # ---------------------------------------------------------------- 第 7 节

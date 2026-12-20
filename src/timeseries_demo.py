@@ -324,6 +324,9 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_med = statistics.median(duck_times)
     polars_med = statistics.median(polars_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_ms = f"{duck_med * 1000:.1f}"
+    polars_ms = f"{polars_med * 1000:.1f}"
 
     print("\n【按天聚合】")
     print(
@@ -335,16 +338,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
     print("-" * 44)
     print(
         common.pad("DuckDB", 12)
-        + common.pad_left(f"{duck_med * 1000:.1f}", 16)
+        + common.pad_left(duck_ms, 16)
         + common.pad_left(f"{min(duck_times) * 1000:.1f}", 16)
     )
     print(
         common.pad("Polars", 12)
-        + common.pad_left(f"{polars_med * 1000:.1f}", 16)
+        + common.pad_left(polars_ms, 16)
         + common.pad_left(f"{min(polars_times) * 1000:.1f}", 16)
     )
     if polars_med > 0:
-        print(f"\nDuckDB / Polars = {duck_med / polars_med:.2f}×（中位数口径）")
+        print(f"\nDuckDB / Polars = {float(duck_ms) / float(polars_ms):.2f}×（中位数口径）")
 
     # 生成时间轴本身的代价
     axis_rows = 1_000_000
@@ -375,6 +378,9 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_axis_med = statistics.median(duck_axis_times)
     polars_axis_med = statistics.median(polars_axis_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_axis_ms = f"{duck_axis_med * 1000:.1f}"
+    polars_axis_ms = f"{polars_axis_med * 1000:.1f}"
     print(f"\n【生成 {axis_rows} 个小时点的时间轴】")
     print(
         "\n"
@@ -385,16 +391,18 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
     print("-" * 44)
     print(
         common.pad("DuckDB", 12)
-        + common.pad_left(f"{duck_axis_med * 1000:.1f}", 16)
+        + common.pad_left(duck_axis_ms, 16)
         + common.pad_left(f"{min(duck_axis_times) * 1000:.1f}", 16)
     )
     print(
         common.pad("Polars", 12)
-        + common.pad_left(f"{polars_axis_med * 1000:.1f}", 16)
+        + common.pad_left(polars_axis_ms, 16)
         + common.pad_left(f"{min(polars_axis_times) * 1000:.1f}", 16)
     )
     if polars_axis_med > 0:
-        print(f"\nDuckDB / Polars = {duck_axis_med / polars_axis_med:.2f}×（中位数口径）")
+        print(
+            f"\nDuckDB / Polars = {float(duck_axis_ms) / float(polars_axis_ms):.2f}×（中位数口径）"
+        )
 
     print("\n口径：输入已物化，计时的只有「按天聚合 + 结果物化」和「生成时间轴」。")
     print("注意 DuckDB 的 generate_series 是**列表函数**，聚合时还得再 unnest 一次，")

@@ -6,6 +6,10 @@
   还有 `RETURNING`、`UPDATE ... FROM`、`ON CONFLICT DO UPDATE` 这些 SQL 原生能力。
 * Polars 的 DataFrame 是**不可变**的 —— 任何「改」都是算出一个新对象，原对象纹丝不动；
   没有事务、没有 upsert、`DataFrame.update` 官方标注 unstable。
+* **Polars 2.2 起，`pl.SQLContext` 里有了 DELETE / INSERT / UPDATE 语句**
+  （2.1 这类语句直接不支持）—— context 里的表是真的会被改的，
+  但**没有主键约束、没有事务、没有 RETURNING、没有 ON CONFLICT**，
+  所以「能改表」不等于「DuckDB 那套 DML」。
 * Polars 的 `DataFrame.update` 在更新方有重复键时**会复制行**（静默改坏数据）。
 * 行序：DuckDB 的 `UPDATE` 实测保住了行序，但 SQL 不承诺；Polars 的行序是数据的一部分，
   `group_by` 之类的算子会重排。
@@ -138,7 +142,7 @@ def scenario_update(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_delete_insert(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 3 · DELETE 和 INSERT：SQL 有语句，Polars 得拼")
+    section("场景 3 · DELETE 和 INSERT：Polars 2.2 的 SQL 也能改表了")
 
     print("DuckDB：")
     con.execute("DELETE FROM sales WHERE id = 3")
@@ -152,7 +156,36 @@ def scenario_delete_insert(con: duckdb.DuckDBPyConnection) -> None:
     except Exception as exc:
         print(f"{type(exc).__name__}: {str(exc).splitlines()[0]}")
 
-    print("\nPolars：没有 DELETE / INSERT 语句，只能用 join / concat 拼")
+    print("\nPolars 2.2：`pl.SQLContext` 里也有 DELETE / INSERT / UPDATE 了")
+    print("（2.1 只有 SELECT 和 CREATE TABLE，")
+    print("  INSERT 这类语句直接报「statement type is not supported」）：")
+    ctx = pl.SQLContext()
+    ctx.register("sales", SAMPLE.clone())
+    ctx.execute("DELETE FROM sales WHERE id = 3")
+    print(f"  DELETE 之后：{ctx.execute('SELECT id FROM sales', eager=True).rows()}")
+    ctx.execute("INSERT INTO sales VALUES (5, 'epsilon', 50.0)")
+    print(f"  INSERT 之后：{ctx.execute('SELECT id FROM sales', eager=True).rows()}")
+    print("  → context 里的表**真的被改了** —— 这跟「DataFrame 不可变」不矛盾：")
+    print("    改的是 context 里那张表，Python 那边原来的 DataFrame 一个字节没动。")
+
+    print("\n但它是「无约束、无事务」的改表 —— DuckDB 有的那几样它还是没有：")
+    ctx.execute("INSERT INTO sales VALUES (5, 'dup', 0.0)")
+    dup_rows = ctx.execute("SELECT count(*) FROM sales", eager=True).rows()[0][0]
+    print(f"  ① 插重复 id=5（Polars 没有主键约束）-> 行数 {dup_rows}，**不报错**")
+    for label, sql in (
+        ("② BEGIN", "BEGIN"),
+        ("③ INSERT ... RETURNING", "INSERT INTO sales VALUES (7,'x',1.0) RETURNING id"),
+        ("④ INSERT ... ON CONFLICT", "INSERT INTO sales VALUES (5,'x',1.0) ON CONFLICT DO NOTHING"),
+        ("⑤ UPDATE ... FROM", "UPDATE sales SET amount = 0 FROM sales AS s WHERE sales.id = s.id"),
+        ("⑥ DELETE FROM (子查询)", "DELETE FROM (SELECT * FROM sales WHERE id = 5)"),
+    ):
+        try:
+            ctx.execute(sql)
+            print(f"  {label} -> 没有报错（不符合预期）")
+        except Exception as exc:
+            print(f"  {label} -> {type(exc).__name__}: {str(exc).splitlines()[0]}")
+
+    print("\nPolars 侧原来的那条路（不改表，算出新对象）也还在，两条路都成立：")
     df = SAMPLE.clone()
     deleted = df.join(pl.DataFrame({"id": [3]}), on="id", how="anti")
     inserted = pl.concat([df, pl.DataFrame({"id": [5], "name": ["epsilon"], "amount": [50.0]})])
@@ -373,6 +406,9 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_med = statistics.median(duck_times)
     polars_med = statistics.median(polars_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_ms = f"{duck_med * 1000:.1f}"
+    polars_ms = f"{polars_med * 1000:.1f}"
 
     print(
         "\n"
@@ -383,16 +419,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
     print("-" * 44)
     print(
         common.pad("DuckDB UPDATE", 12)
-        + common.pad_left(f"{duck_med * 1000:.1f}", 16)
+        + common.pad_left(duck_ms, 16)
         + common.pad_left(f"{min(duck_times) * 1000:.1f}", 16)
     )
     print(
         common.pad("Polars 表达式", 12)
-        + common.pad_left(f"{polars_med * 1000:.1f}", 16)
+        + common.pad_left(polars_ms, 16)
         + common.pad_left(f"{min(polars_times) * 1000:.1f}", 16)
     )
     if polars_med > 0:
-        print(f"\nDuckDB / Polars = {duck_med / polars_med:.2f}×（中位数口径）")
+        print(f"\nDuckDB / Polars = {float(duck_ms) / float(polars_ms):.2f}×（中位数口径）")
 
     print("\n口径说明（这两个数字不能直接比大小）：")
     print("  · DuckDB 的 UPDATE 包含**写回存储**：读旧块 → 改 → 写新块（含 WAL）。")

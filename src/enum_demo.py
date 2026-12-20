@@ -371,7 +371,7 @@ def scenario_roundtrip(con: duckdb.DuckDBPyConnection, tmpdir: Path) -> None:
         print(f"    字段 {field.name}: Arrow 类型 = {field.type}")
         print(f"      字段元数据 = {keys} → {tag}")
     print()
-    print("  所以「Arrow 往返掉成普通 String」这个说法**在 Polars 2.1 上不成立** ——")
+    print(f"  所以「Arrow 往返掉成普通 String」这个说法**在 Polars {pl.__version__} 上不成立** ——")
     print("  只要 Arrow 的字段元数据一起走，Enum 和 Categorical 都活得好好的。")
     print()
     back = pl.read_parquet(pq_path)

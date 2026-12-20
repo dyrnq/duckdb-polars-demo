@@ -864,16 +864,19 @@ def scenario_frame_width_cost(con: duckdb.DuckDBPyConnection, rows: int, repeat:
 
     print(f"\n{'窗口宽度':<12}{'DuckDB ROWS':>16}{'DuckDB RANGE':>16}{'Polars':>14}")
     print("-" * 58)
+    shown: dict[int, tuple[str, str, str]] = {}
     for width in widths:
-        print(
-            f"{width:<12}{duck_rows_ms[width]:>13.1f} ms{duck_range_ms[width]:>13.1f} ms"
-            f"{polars_ms[width]:>11.1f} ms"
-        )
+        r_s = f"{duck_rows_ms[width]:.1f}"
+        g_s = f"{duck_range_ms[width]:.1f}"
+        p_s = f"{polars_ms[width]:.1f}"
+        shown[width] = (r_s, g_s, p_s)
+        print(f"{width:<12}{r_s:>13} ms{g_s:>13} ms{p_s:>11} ms")
 
     narrow, wide = widths[0], widths[-1]
-    rows_growth = duck_rows_ms[wide] / duck_rows_ms[narrow]
-    range_growth = duck_range_ms[wide] / duck_range_ms[narrow]
-    polars_growth = polars_ms[wide] / polars_ms[narrow]
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    rows_growth = float(shown[wide][0]) / float(shown[narrow][0])
+    range_growth = float(shown[wide][1]) / float(shown[narrow][1])
+    polars_growth = float(shown[wide][2]) / float(shown[narrow][2])
     factor = wide // narrow
     distinct_days = len({i % 365 for i in range(rows)})
     print(f"\n窗口宽 {factor} 倍（{narrow} → {wide}）之后：")
@@ -965,13 +968,16 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int)
 
     duck_med = statistics.median(duck_times)
     polars_med = statistics.median(polars_times)
+    # 倍数用**表里显示的那个数**算 —— 否则读者拿表里的数字除一遍对不上
+    duck_ms = f"{duck_med * 1000:.1f}"
+    polars_ms = f"{polars_med * 1000:.1f}"
 
     print(f"\n{'引擎':<10}{'中位数 (ms)':>14}{'最快 (ms)':>14}")
     print("-" * 38)
-    print(f"{'DuckDB':<10}{duck_med * 1000:>14.1f}{min(duck_times) * 1000:>14.1f}")
-    print(f"{'Polars':<10}{polars_med * 1000:>14.1f}{min(polars_times) * 1000:>14.1f}")
+    print(f"{'DuckDB':<10}{duck_ms:>14}{min(duck_times) * 1000:>14.1f}")
+    print(f"{'Polars':<10}{polars_ms:>14}{min(polars_times) * 1000:>14.1f}")
     if polars_med > 0:
-        print(f"\nDuckDB / Polars = {duck_med / polars_med:.2f}×（中位数口径）")
+        print(f"\nDuckDB / Polars = {float(duck_ms) / float(polars_ms):.2f}×（中位数口径）")
 
     print("\n口径：输入已物化（Parquet 落盘、DuckDB 建表、Polars 读进内存），")
     print("      计时的只有「窗口计算 + 结果物化」这一段；")

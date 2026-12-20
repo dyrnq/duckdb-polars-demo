@@ -21,8 +21,9 @@
 >
 > `pl.sql()` / `pl.SQLContext` 里 `create table` 是**真建表**（`show tables` 能查到），
 > 但全局 `pl.sql()` **每次都是新上下文** —— 上一步建的表，下一步查不到。
-> 而且方言不同：`insert` 不支持（"statement type is not supported"），
-> `current_setting()` 不支持（"unsupported function"）。
+> 2.2 起 `SQLContext` 里还有了 INSERT / UPDATE / DELETE、视图、宏、查询参数、COPY ——
+> 但**没有约束、没有事务**；`current_setting()` 仍然不支持（"unsupported function"）。
+> 逐条对账见 `polars_sql_demo.py`。
 
 > **③ 配置的生效范围不一样：DuckDB 是连接级，Polars 是进程级。**
 >
@@ -202,7 +203,7 @@ def scenario_polars_sql() -> None:
     print("      想让表活下来，必须自己攥着一个 `SQLContext` 对象。")
     print()
 
-    print("  方言也不一样 —— 逐个试 DuckDB 常见的写法：")
+    print("  方言也不一样 —— 逐个试 DuckDB 常见的写法（**全局 `pl.sql()`**，每次都是新上下文）：")
     print()
     for stmt in (
         "select 42",
@@ -219,9 +220,32 @@ def scenario_polars_sql() -> None:
         except Exception as exc:
             print(f"    {stmt:<38} -> {type(exc).__name__}: {str(exc).splitlines()[0]}")
     print()
-    print("    → `insert` 不支持、`current_setting` 不支持、`pragma` 不认；")
-    print("      `describe select 1` 给的是**逻辑计划**，不是字段描述。")
-    print("      所以「Polars 有 SQL」这句话只在「能跑 SELECT」这个层面成立。")
+    print("    → `insert` 报的是「表不存在」——**2.1 报的是「statement type is not supported」**；")
+    print("      `current_setting` 不支持，`pragma` 不认；")
+    print("      `describe select 1` 现在给的是**真的字段描述**了")
+    print("      （2.1 给的是逻辑计划 `'Logical Plan': 'DF [\"literal\"]; …'`）。")
+    print()
+
+    print("  同一个上下文里（`SQLContext` 对象自己攥着），2.2 的 SQL 面宽了很多：")
+    print()
+    ctx = pl.SQLContext()
+    ctx.execute("create table t as select 1 as x")
+    for stmt in (
+        "insert into t values (2)",
+        "select * from t",
+        "create view v as select 42 as z",
+        "select * from v",
+    ):
+        try:
+            rows = ctx.execute(stmt, eager=True).to_dicts()
+            print(f"    {stmt:<38} -> OK {str(rows)[:40]}")
+        except Exception as exc:
+            print(f"    {stmt:<38} -> {type(exc).__name__}: {str(exc).splitlines()[0]}")
+    print()
+    print("    → **INSERT / CREATE VIEW 在 2.2 里真能跑**（2.1 一律")
+    print("      `statement type is not supported`），而且改的就是 context 里那张表。")
+    print("      但它**没有主键、没有事务、没有 RETURNING、没有 ON CONFLICT** ——")
+    print("      拿它当数据库写，还是 DuckDB 稳。逐条对账见 `polars_sql_demo.py`。")
     print()
 
     print("  跟 DuckDB 的差别摆一起：")
@@ -234,7 +258,11 @@ def scenario_polars_sql() -> None:
         ),
         ("生命周期", "跟着连接 / 跟着数据库文件", "跟着那个 Python 对象"),
         ("全局入口", "`con.sql()`，连接级", "`pl.sql()` 存在，但每次都是新上下文"),
-        ("DML", "insert / update / delete 都支持", "只支持 select / create table"),
+        (
+            "DML",
+            "insert / update / delete 都支持",
+            "2.2 起有，但**无约束、无事务**",
+        ),
         (
             "系统函数",
             f"{settings_count(duckdb.connect())} 个设置 + 几百个函数",
@@ -403,7 +431,7 @@ def scenario_conclusion() -> None:
         ("表函数（CALL 位置）", "有：`CALL range(3)`", "❌ 没有 `CALL` 概念"),
         ("自己写 SQL", "`con.sql(...)`，完整方言", "`pl.sql()`，**方言小得多**"),
         ("SQL 里建表", "建在 catalog 里，别的语句能看见", "`SQLContext` 里能建；全局建完就丢"),
-        ("SQL 里 INSERT", "支持", '❌ "statement type is not supported"'),
+        ("SQL 里 INSERT", "支持", "✅ 有（2.2 起，但无约束、无事务）"),
         (
             "系统函数 / 设置",
             f"几百个函数 + {settings_count(duckdb.connect())} 个设置",

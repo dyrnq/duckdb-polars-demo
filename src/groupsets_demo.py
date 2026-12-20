@@ -6,9 +6,12 @@
 * DuckDB：**SQL 里的一等公民**。`GROUP BY ROLLUP (region, category)`、
   `GROUP BY CUBE (...)`、`GROUP BY GROUPING SETS (...)` 直接出多级小计，
   还有 `GROUPING(g)` 告诉你某行的 NULL 是「小计占位」还是「数据里真的有 NULL」。
-* Polars：**没有等价物**。没有 grouping sets / rollup / cube，也没有 `GROUPING()`；
-  只能自己 `group_by` + `concat` 拼出多级小计，
+* Polars 的 **DataFrame API 没有等价物**：`group_by` 只会给你一层，
+  想要多级小计只能自己 `group_by` + `concat` 拼，
   而且「占位 NULL」和「真 NULL」得靠自己额外维护一列标记来区分。
+* 但 Polars 的 **SQL 方言有**（`pl.SQLContext`，2.1 就有了）：ROLLUP / CUBE /
+  GROUPING SETS / GROUPING() 全都支持，**行数和 DuckDB 对得上** ——
+  场景 6 把同一条 SQL 拿给两边跑，逐值对账。
 
 这个场景要回答：多级小计在两边各要写多少代码，以及「占位 NULL」这个坑有多深。
 
@@ -230,8 +233,9 @@ def scenario_rollup(con: duckdb.DuckDBPyConnection) -> None:
     print("    不是一个跟数据无关的固定值。")
     print("  · **小计行靠 NULL 占位**：地区小计那行 `category` 是 NULL，总计那行两列都是 NULL。")
     print("    光看数据你分不出哪行是小计 —— 这就是场景 5 要解决的问题。")
-    print("  · **Polars 完全没有 ROLLUP**：`group_by` 只会给你一层，")
-    print("    想要多级小计只能自己拼（场景 6 拼给你看）。")
+    print("  · **Polars 的 DataFrame API 没有 ROLLUP**：`group_by` 只会给你一层，")
+    print("    想要多级小计只能自己拼（场景 7 拼给你看）。")
+    print("    —— 但 Polars 的 **SQL 方言有**（场景 6 拿同一条 SQL 对账）。")
 
 
 # ---------------------------------------------------------------- 3. CUBE
@@ -422,12 +426,77 @@ def scenario_grouping_func(con: duckdb.DuckDBPyConnection) -> None:
         "    `WHERE region IS NULL` 更糟：会把 4 行全捞出来（2 行明细 + 1 行地区小计 + 1 行总计），"
     )
     print("    **该排除的明细行一条没排掉**。")
-    print("  · **Polars 没有 GROUPING()**。没有它，手工拼出来的多级小计里，")
+    print("  · **Polars 的 DataFrame API 没有 GROUPING()**。手工拼出来的多级小计里，")
     print("    占位 NULL 和真 NULL 就是彻底分不开 —— 只能自己额外带一列 level 标记。")
     print("    这不是「少个函数」的问题，是**信息本身丢了**。")
+    print("    （Polars 的 **SQL 方言有 GROUPING()**，场景 6 实测两边逐值一致。）")
 
 
-# ---------------------------------------------------------------- 6. Polars 手工复刻
+# ---------------------------------------------------------------- 6. Polars 的 SQL 方言
+
+
+def _rowkey(row: tuple[object, object, int]) -> tuple[object, ...]:
+    """给 (region, category, amount) 排序用的键：NULL 排在字符串前面，且可比大小。"""
+    region, category, amount = row
+    return (region is not None, region or "", category is not None, category or "", amount)
+
+
+def scenario_polars_sql(con: duckdb.DuckDBPyConnection) -> None:
+    section("场景 6 · Polars 的 SQL 方言：多级小计一直都有，只是 DataFrame API 没有")
+
+    print("  对照实验：**同一条 SQL、同一份数据**，两边各跑一遍。")
+    print("  （两边做的是同一件活儿 —— 一条多级分组查询，逐值比输出。）")
+
+    ctx = pl.SQLContext()
+    ctx.register("sales", sales_frame())
+    ctx.register("sales_null", null_frame())
+
+    CASES = [
+        ("ROLLUP(region, category)", "GROUP BY ROLLUP(region, category)"),
+        ("CUBE(region, category)", "GROUP BY CUBE(region, category)"),
+        ("GROUPING SETS ((region),(category))", "GROUP BY GROUPING SETS ((region), (category))"),
+        (
+            "GROUPING SETS ((region,category),())",
+            "GROUP BY GROUPING SETS ((region, category), ())",
+        ),
+    ]
+    select = "SELECT region, category, sum(amount) AS amount FROM sales "
+
+    for label, group in CASES:
+        duck_rows = con.sql(select + group).fetchall()
+        pol_rows = ctx.execute(select + group, eager=True).rows()
+        # 行序不保证 —— 比的是「行的多重集合」，不是「行的顺序」
+        # （排序键要把 None 单独放一边，否则 None 和 str 比不了大小）
+        duck_set = sorted(((r[0], r[1], int(r[2])) for r in duck_rows), key=_rowkey)
+        pol_set = sorted(((r[0], r[1], int(r[2])) for r in pol_rows), key=_rowkey)
+        same = duck_set == pol_set
+        print(
+            f"  {label:<36} DuckDB {len(duck_rows)} 行 · "
+            f"Polars {len(pol_rows)} 行 · 逐值{'一致 ✅' if same else '不一致 ❌'}"
+        )
+        if not same:
+            print(f"      DuckDB: {duck_set}")
+            print(f"      Polars: {pol_set}")
+
+    print("\n  GROUPING() 也能用 —— 这是「占位 NULL」能不能分辨的关键：")
+    g_sql = (
+        "SELECT region, sum(amount) AS amount, GROUPING(region) AS gr "
+        "FROM sales_null GROUP BY ROLLUP(region) ORDER BY region"
+    )
+    duck_g = con.sql(g_sql).fetchall()
+    pol_g = ctx.execute(g_sql, eager=True).rows()
+    print(f"    DuckDB -> {[(r[0], int(r[1]), r[2]) for r in duck_g]}")
+    print(f"    Polars -> {[(r[0], int(r[1]), r[2]) for r in pol_g]}")
+    print(f"    逐值一致：{'✅' if duck_g == pol_g else '❌'}")
+
+    print("\n  → 结论：**多级小计在 Polars 侧不是「没有」，是「不在 DataFrame API 上」**。")
+    print("    走 `pl.SQLContext` 就是一条 SQL，跟 DuckDB 的写法几乎一样，行数也对得上。")
+    print("    要留意两点：")
+    print("      ① 同一 grouping set 内的**行序两边不保证一致**（要稳定就自己加 ORDER BY）；")
+    print("      ② `group_by` 表达式那一侧仍然没有 —— 想在 DataFrame 里做，得自己拼（场景 7）。")
+
+
+# ---------------------------------------------------------------- 7. Polars 手工复刻
 
 
 def polars_rollup(df: pl.DataFrame) -> pl.DataFrame:
@@ -454,7 +523,7 @@ def polars_rollup(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def scenario_polars_rollup(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 6 · Polars 没有等价物：手工复刻 ROLLUP")
+    section("场景 7 · Polars 手工复刻：DataFrame API 侧没有，只能自己拼")
 
     df = sales_frame()
 
@@ -516,7 +585,7 @@ def scenario_polars_rollup(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_performance(con: duckdb.DuckDBPyConnection, rows: int, repeat: int) -> None:
-    section("场景 7 · 代价：多级小计两边各要多久")
+    section("场景 8 · 代价：多级小计两边各要多久")
 
     print(f"数据：{rows} 行，5 个地区 × 6 个品类 = 30 个明细组合")
     print(f"机器：{common.describe_machine()}")
@@ -645,6 +714,7 @@ def main() -> None:
         scenario_cube(con)
         scenario_grouping_sets(con)
         scenario_grouping_func(con)
+        scenario_polars_sql(con)
         scenario_polars_rollup(con)
         scenario_performance(con, args.rows, args.repeat)
     finally:
