@@ -327,10 +327,11 @@ def main() -> None:
     rows = []
     for qname in QUERY_NAMES:
         for engine in ENGINES:
-            base = agg[(engine, thread_list[0])]["queries"][qname]["median_ms"]
+            # 倍数要用**表里显示的那个数**算（一位小数）—— 跟 README 读者看到的口径一致。
+            base = round(agg[(engine, thread_list[0])]["queries"][qname]["median_ms"], 1)
             cells = []
             for t in thread_list[1:]:
-                cur = agg[(engine, t)]["queries"][qname]["median_ms"]
+                cur = round(agg[(engine, t)]["queries"][qname]["median_ms"], 1)
                 speedup = base / cur if cur > 0 else 0.0
                 cells.append(f"{speedup:.2f}x / {speedup / t * 100:.0f}%")
             rows.append([QUERY_LABELS[qname], engine, *cells])
@@ -388,16 +389,16 @@ def main() -> None:
     print("=" * 92)
     last_t = thread_list[-1]
     for qname in QUERY_NAMES:
-        d_base = agg[("duckdb", thread_list[0])]["queries"][qname]["median_ms"]
-        d_last = agg[("duckdb", last_t)]["queries"][qname]["median_ms"]
-        p_base = agg[("polars", thread_list[0])]["queries"][qname]["median_ms"]
-        p_last = agg[("polars", last_t)]["queries"][qname]["median_ms"]
+        d_base = round(agg[("duckdb", thread_list[0])]["queries"][qname]["median_ms"], 1)
+        d_last = round(agg[("duckdb", last_t)]["queries"][qname]["median_ms"], 1)
+        p_base = round(agg[("polars", thread_list[0])]["queries"][qname]["median_ms"], 1)
+        p_last = round(agg[("polars", last_t)]["queries"][qname]["median_ms"], 1)
         d_sp, p_sp = d_base / d_last, p_base / p_last
         # 最快一次算出来的加速比 —— 抗轮间抖动，但可能偏乐观
-        d_min_base = agg[("duckdb", thread_list[0])]["queries"][qname]["min_ms"]
-        d_min_last = agg[("duckdb", last_t)]["queries"][qname]["min_ms"]
-        p_min_base = agg[("polars", thread_list[0])]["queries"][qname]["min_ms"]
-        p_min_last = agg[("polars", last_t)]["queries"][qname]["min_ms"]
+        d_min_base = round(agg[("duckdb", thread_list[0])]["queries"][qname]["min_ms"], 1)
+        d_min_last = round(agg[("duckdb", last_t)]["queries"][qname]["min_ms"], 1)
+        p_min_base = round(agg[("polars", thread_list[0])]["queries"][qname]["min_ms"], 1)
+        p_min_last = round(agg[("polars", last_t)]["queries"][qname]["min_ms"], 1)
         d_sp_min = d_min_base / d_min_last
         p_sp_min = p_min_base / p_min_last
         winner = "polars" if p_sp > d_sp else "duckdb"

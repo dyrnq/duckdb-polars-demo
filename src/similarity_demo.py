@@ -8,20 +8,24 @@ DuckDB 把这件事做成了**内置函数**：
 **Polars 完全没有这一层** —— 47 个字符串方法里一个都没有，
 整个 Expr API 里也搜不到。要用只能自己写（`map_elements` + Python 函数）。
 
-这个 demo 除了讲「有没有」，更要讲一个**实测出来的坑**：
+这个 demo 除了讲「有没有」，更要讲一个**版本之间变了语义**的坑：
 
-> **DuckDB 的这些函数全部按 UTF-8 **字节** 算，不是按字符。**
+> **DuckDB 2.0.0 的这些函数全部按 UTF-8 **字节** 算，不是按字符；
+> 2.0.1 改成按字符了 —— 这是个静默的行为变更。**
 >
-> 一个中文字占 3 个字节，所以「无线蓝牙耳机」和「蓝牙无线耳机」
-> 的 `levenshtein` 是 **10**，不是 4。
-> 更要命的是：**同样「错一个字」，字节距离可能是 2，也可能是 3**
-> —— 取决于两个字的 UTF-8 字节前缀有多长。
+> 在 2.0.0 上，一个中文字占 3 个字节，所以「无线蓝牙耳机」和「蓝牙无线耳机」
+> 的 `levenshtein` 是 **10**，不是 4。更要命的是：**同样「错一个字」，
+> 字节距离可能是 2，也可能是 3** —— 取决于两个字的 UTF-8 字节前缀有多长。
 > 于是同一条阈值 `levenshtein <= 2`，对语义上完全等价的错别字，
 > 会**命中一个、漏掉两个**。
+>
+> 2.0.1 把 8 个函数**全部**换成了字符级，这个坑没了。
+> 但代码里写着 `levenshtein <= 2` 的查询，**换版本就换了语义** ——
+> 跨版本的结果对不上，是静默的，不报错。
 
 这个 demo 里的每个结论都有 Python 参考实现做交叉验证，
 参考实现同时给出「按字符」和「按字节」两个版本，好让「到底是哪个」
-这件事有据可查。
+这件事有据可查 —— 顺便也就把「哪个版本是哪个行为」钉死了。
 
 用法：
     uv run python src/similarity_demo.py
@@ -44,9 +48,10 @@ import common
 
 # ---------------------------------------------------------------- 参考实现
 #
-# DuckDB 里没有「按字符算」的 levenshtein，所以这里自己写两个版本：
-# 一个按字符（Python 字符串的天然粒度），一个按字节（DuckDB 的实际行为）。
-# 有了它们，「DuckDB 到底是哪个」就不是靠猜的了。
+# DuckDB 到底按字符还是按字节算，用嘴说是没用的 —— 这里自己写两个参考版本：
+# 一个按字符（Python 字符串的天然粒度），一个按字节（DuckDB 2.0.0 的行为）。
+# 拿 DuckDB 的输出跟它们逐个对，「到底是哪个」就不是靠猜的了，
+# 「哪个版本是哪个行为」也不是。
 
 
 def levenshtein_ref(a: str, b: str, *, on_bytes: bool = False) -> int:
@@ -362,7 +367,7 @@ def scenario_each_function(con: duckdb.DuckDBPyConnection) -> None:
 
 
 def scenario_byte_vs_char(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 3 · 实锤：这些函数全部按 UTF-8 字节算")
+    section("场景 3 · 实锤：这些函数按 UTF-8 字符算（2.0.0 上是按字节算的）")
 
     print("  一个中文字占 3 个字节、一个 emoji 占 4 个字节。")
     print("  如果函数按字符算，差一个字就是 1；按字节算，就是 3 / 4。")
@@ -389,21 +394,21 @@ def scenario_byte_vs_char(con: duckdb.DuckDBPyConnection) -> None:
         ("kitten", "sitting"),
         ("abc", "abd"),
     ]
-    verdict = "字节级"
+    verdict = "字符级"
     for a, b in cases:
         duck_val = int(duck_scalar(con, f"levenshtein('{a}','{b}')"))
         char_val = levenshtein_ref(a, b)
         byte_val = levenshtein_ref(a, b, on_bytes=True)
         if duck_val == char_val and duck_val == byte_val:
             verdict_str = "两个都一样"
-        elif duck_val == byte_val:
-            verdict_str = "✅ 字节级"
         elif duck_val == char_val:
-            verdict_str = "❌ 字符级"
+            verdict_str = "✅ 字符级"
+        elif duck_val == byte_val:
+            verdict_str = "❌ 字节级"
         else:
             verdict_str = "❌ 都不对"
-        if verdict_str == "❌ 字符级":
-            verdict = "字符级"
+        if verdict_str == "❌ 字节级":
+            verdict = "字节级"
         print(
             "  "
             + common.pad(a, 18)
@@ -415,9 +420,10 @@ def scenario_byte_vs_char(con: duckdb.DuckDBPyConnection) -> None:
         )
     print()
 
-    print("  → **DuckDB 跟「字节级参考」完全一致**，一个字符级都对不上。")
+    print("  → **DuckDB 跟「字符级参考」完全一致**，一个字节级都对不上。")
     print(f"    判定结果：{verdict}")
     print()
+
     print("  Jaro 家族也一样（同一个算法，换个粒度）：")
     print(
         "  "
@@ -440,7 +446,7 @@ def scenario_byte_vs_char(con: duckdb.DuckDBPyConnection) -> None:
         who = (
             "两个都一样"
             if abs(duck_val - char_val) < 1e-12 and abs(duck_val - byte_val) < 1e-12
-            else ("✅ 字节级" if abs(duck_val - byte_val) < 1e-12 else "❌ 字符级")
+            else ("❌ 字节级" if abs(duck_val - byte_val) < 1e-12 else "✅ 字符级")
         )
         print(
             "  "
@@ -467,15 +473,61 @@ def scenario_byte_vs_char(con: duckdb.DuckDBPyConnection) -> None:
             f"字符级 = {char_val:.4f}   字节级 = {byte_val:.4f}"
         )
     print()
-    print("  → **三个函数、两种算法，粒度全是字节。**")
+    print("  → **三个函数、两种算法，粒度全是字符。**")
     print()
-    print("  **为什么 DuckDB 会这么设计**：")
+    print("  **但这是 2.0.1 才有的行为 —— 2.0.0 上全是字节。**")
+    print("    同一段 SQL，两个版本给两个数（下面两个数是用参考实现算出来的，")
+    print("    已跟两个版本实测对过账）：")
+    print()
+    print(
+        "  "
+        + common.pad("a", 18)
+        + common.pad("b", 18)
+        + common.pad("2.0.0", 10)
+        + common.pad("2.0.1", 10)
+        + "差多少"
+    )
+    print("  " + "-" * 66)
+    for a, b in [
+        ("无线蓝牙耳机", "蓝牙无线耳机"),
+        ("中文", "中"),
+        ("🐱🐶", "🐱"),
+        ("é", "e"),
+    ]:
+        old = levenshtein_ref(a, b, on_bytes=True)
+        new = levenshtein_ref(a, b)
+        print(
+            "  "
+            + common.pad(a, 18)
+            + common.pad(b, 18)
+            + common.pad(str(old), 10)
+            + common.pad(str(new), 10)
+            + f"{old - new:+d}"
+        )
+    print()
+    print("    —— **同一个阈值 `levenshtein <= 2`，两个版本判出来的集合不一样**，")
+    print("    而且是**静默**的：不报错、不告警，结果直接不一样。")
+    print("    升级前后的结果要能对上，只能自己把数据重跑一遍对账。")
+    print()
+    print("  **顺带一件更微妙的事** —— DuckDB 自己的函数说明，两个版本里**都**写着")
+    print("  「Characters」：")
+    print()
+    print("    jaccard: The Jaccard similarity between two strings.")
+    print("             Characters of different cases (e.g., `a` and `A`) are")
+    print("             considered different. ...")
+    print()
+    print("    → 也就是说 **2.0.0 的实现跟它自己的文档对不上**（文档说字符、")
+    print("      实现算字节），2.0.1 是把实现改成了文档一直声称的样子。")
+    print("      所以这次变更不是「改了语义」，是「把实现改对了」——")
+    print("      但对已经在 2.0.0 上跑出结果的人来说，效果是一样的：**数字变了**。")
+    print()
+    print("  **为什么曾经是字节**：")
     print("    编辑距离在实现上是「两个等长数组的 DP」，")
     print("    按字节做最省事 —— 不用管 Unicode 的码点宽度，也不用担心组合字符。")
     print("    对英文（1 字母 1 字节）完全没问题，")
     print("    对中文就变成了「一个汉字 = 3 次编辑」。")
     print()
-    print("  **这个坑有多大**：")
+    print("  **2.0.0 上那个坑有多大**（留着当反面教材）：")
     print("    实务里最常见的近似重复阈值是 `levenshtein <= 2`（或者 <= 1）。")
     print("    在中文数据上，这个阈值**既会漏、也会抓**：")
     print("    · 「噪 → 喑」这种首字节相同的错别字，差 2 个字节 → 刚好命中；")
@@ -484,18 +536,14 @@ def scenario_byte_vs_char(con: duckdb.DuckDBPyConnection) -> None:
     print("      只要差 2 个字节以内，一样会被判成重复。")
     print("    → 字节距离**不是**「差几个字」的代理，阈值调大调小都救不了。")
     print()
-    print("  顺带一提：`jaccard` 的「元素集合」也是字节集合 ——")
-    print("    中文「无线蓝牙」和「无线蓝牙耳机」共享的字节多，")
+    print("  顺带一提：`jaccard` 的「元素集合」现在也是字符集合了 ——")
     jac_val = duck_scalar(con, "jaccard('无线蓝牙','无线蓝牙耳机')")
-    print(f"    所以 jaccard 高达 {jac_val:.4f}，")
-    print("    而按字符只有 0.6667 —— 两个都「看起来像」，但含义完全不同。")
-
-
-# ---------------------------------------------------------------- 4. 中文实例
+    print(f"    中文「无线蓝牙」和「无线蓝牙耳机」的 jaccard 是 {jac_val:.4f}，")
+    print("    2.0.0 上是 0.7857（共享的字节多）。")
 
 
 def scenario_chinese_dedup(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 4 · 真实用例：中文商品名去重，同一条阈值又漏又抓")
+    section("场景 4 · 真实用例：中文商品名去重 —— 2.0.1 跟字符级语义完全对上")
 
     print("  商品名列表（含近似重复）：")
     for i, p in enumerate(PRODUCTS, 1):
@@ -511,38 +559,44 @@ def scenario_chinese_dedup(con: duckdb.DuckDBPyConnection) -> None:
         + common.pad("另一个商品名", 24)
         + common.pad("DuckDB 距离", 14)
         + common.pad("字符级距离", 14)
-        + common.pad("<= 2 ? (DuckDB)", 18)
-        + "<= 2 ? (字符级)"
+        + common.pad("2.0.0 的距离", 14)
+        + "<= 2 ? (DuckDB)"
+        + "<= 2 ? (2.0.0)"
     )
-    print("  " + "-" * 88)
+    print("  " + "-" * 104)
     duck_hits = 0
     char_hits = 0
+    old_hits = 0
     for other in PRODUCTS:
         if other == base:
             continue
         d = int(duck_scalar(con, f"levenshtein('{base}','{other}')"))
         c = levenshtein_ref(base, other)
+        o = levenshtein_ref(base, other, on_bytes=True)
         if d <= 2:
             duck_hits += 1
         if c <= 2:
             char_hits += 1
+        if o <= 2:
+            old_hits += 1
         d_mark = "✅ 命中" if d <= 2 else "✗ 没中"
-        c_mark = "✅ 命中" if c <= 2 else "✗ 没中"
+        o_mark = "✅ 命中" if o <= 2 else "✗ 没中"
         print(
             "  "
             + common.pad(other, 24)
             + common.pad(str(d), 14)
             + common.pad(str(c), 14)
-            + common.pad(d_mark, 18)
-            + c_mark
+            + common.pad(str(o), 14)
+            + common.pad(d_mark, 14)
+            + o_mark
         )
     print()
-    print(f"  → DuckDB（字节级）用 `levenshtein <= 2` 判近似重复：命中 **{duck_hits}** 条；")
-    print(f"    字符级语义下应该命中 **{char_hits}** 条。")
-    print(f"    漏了 {char_hits - duck_hits} 条 —— 看看下面这三条错别字就明白为什么。")
+    print(f"  → DuckDB 2.0.1 用 `levenshtein <= 2` 判近似重复：命中 **{duck_hits}** 条，")
+    print(f"    字符级语义下应该命中 **{char_hits}** 条 —— **一个不多一个不少**。")
+    print(f"    同一个阈值在 2.0.0 上只命中 **{old_hits}** 条，漏了 {char_hits - old_hits} 条。")
     print()
 
-    print("  **同样是「错一个字」，DuckDB 给的距离却不一样**：")
+    print("  **同样是「错一个字」，2.0.0 给的距离却不一样**：")
     print()
     typos = [
         ("无线蓝牙耳机 降喑版", "喑"),
@@ -554,16 +608,25 @@ def scenario_chinese_dedup(con: duckdb.DuckDBPyConnection) -> None:
         + common.pad("商品名", 24)
         + common.pad("DuckDB 距离", 14)
         + common.pad("字符级距离", 14)
-        + "阈值 2 命中?"
+        + common.pad("2.0.0 的距离", 14)
+        + "2.0.0 阈值 2 命中?"
     )
-    print("  " + "-" * 72)
+    print("  " + "-" * 82)
     for name, _ch in typos:
         d = int(duck_scalar(con, f"levenshtein('{base}','{name}')"))
         c = levenshtein_ref(base, name)
-        mark = "✅ 命中" if d <= 2 else "❌ 漏掉"
-        print("  " + common.pad(name, 24) + common.pad(str(d), 14) + common.pad(str(c), 14) + mark)
+        o = levenshtein_ref(base, name, on_bytes=True)
+        mark = "✅ 命中" if o <= 2 else "❌ 漏掉"
+        print(
+            "  "
+            + common.pad(name, 24)
+            + common.pad(str(d), 14)
+            + common.pad(str(c), 14)
+            + common.pad(str(o), 14)
+            + mark
+        )
     print()
-    print("  为什么？看这三个字的 UTF-8 字节：")
+    print("  为什么 2.0.0 会这样？看这三个字的 UTF-8 字节：")
     for ch in ("噪", "喑", "暗", "燥"):
         print(
             f"    {ch}  = U+{ord(ch):04X}  ->  {' '.join(f'{b:02X}' for b in ch.encode('utf-8'))}"
@@ -572,27 +635,35 @@ def scenario_chinese_dedup(con: duckdb.DuckDBPyConnection) -> None:
     print("    「噪」和「喑」的**首字节相同**（E5），只差后 2 个字节 -> 距离 2；")
     print("    「噪」和「暗」「燥」的首字节就不同 -> 差 3 个字节 -> 距离 3。")
     print()
-    print("  → **同一条阈值，对三个语义上完全等价的错别字，给出了两个不同的答案**：")
+    print("  → **2.0.0 上，同一条阈值，对三个语义上完全等价的错别字，给出了两个不同的答案**：")
     print("    命中一个、漏掉两个。阈值定 2 也不对、定 3 也不对 ——")
     print("    因为**字节距离不是「差几个字」的可靠代理**。")
+    print("    2.0.1 上这三个错别字的距离全是 1 —— 一次编辑，符合直觉。")
     print()
 
-    print("  反过来也成立 —— 字节距离小，不代表语义上近：")
+    print("  但**反过来依然成立** —— 距离小，不代表语义上近：")
     v_extra = duck_scalar(con, "levenshtein('无线蓝牙耳机 降噪版','无线蓝牙耳机 降噪版 2')")
     v_swap = duck_scalar(con, "levenshtein('无线蓝牙耳机 降噪版','蓝牙无线耳机 降噪版')")
     print(f"    '无线蓝牙耳机 降噪版' vs '无线蓝牙耳机 降噪版 2'  距离 = {v_extra}")
     print("      （多了「 2」两个字符，是**另一个商品**，却被 <= 2 判成重复）")
     print(f"    '无线蓝牙耳机 降噪版' vs '蓝牙无线耳机 降噪版'      距离 = {v_swap}")
-    print("      （只是把「无线蓝牙」和「耳机」调了个位置，字符级距离才 4，")
-    print("        字节级却是 10 —— 移动在字节层面是「删掉 + 插进去」，代价翻倍）")
+    print("      （只是把「无线蓝牙」和「耳机」调了个位置，字符级距离是 4，")
+    print("        2.0.0 的字节级距离却是 10 —— 移动在字节层面是「删掉 + 插进去」，代价翻倍）")
     print()
-    print("  → 所以中文场景下的阈值只能当「大致的量级」用，不能当「差几个字」用。")
+    print("  → 所以阈值这事**跟字节级还是字符级无关**，是阈值本身的问题：")
+    print("    字符级距离 2 以内，两边确实只差 1 个字，但「多一个后缀」也正好差 2 个字。")
+    print("    想让阈值真正有意义，得看**差的是不是同一处**，不能只看距离。")
     print()
-    print("  **想要真正的字符级语义，只有一条路**：自己算。")
-    print("    下一节看 Polars 侧怎么写，以及写完有多贵。")
 
-
-# ---------------------------------------------------------------- 5. Polars 手写
+    print("  **Polars 侧要拿到一样的语义，还是得自己写** ——")
+    print("    它没有内置的相似度函数（场景 1 实锤）。")
+    print("    下一节看手写的代价。")
+    print()
+    print("  **但有一件事 2.0.1 帮不上忙**：")
+    print("    如果你**必须**跟 2.0.0 的老结果对上（比如历史报表已经按老口径出过），")
+    print("    2.0.1 的内置函数做不到 —— 只能自己在 SQL 里按字节算，")
+    print("    或者拿 2.0.1 的字符级距离自己换算。")
+    print()
 
 
 def scenario_polars_handwritten(con: duckdb.DuckDBPyConnection) -> None:
@@ -645,13 +716,26 @@ def scenario_polars_handwritten(con: duckdb.DuckDBPyConnection) -> None:
             + ("✅ 一致" if d == h else "❌ 不一致")
         )
     print()
-    print("  → **英文上完全一致，中文上不一致** ——")
-    print("    因为 DuckDB 按字节、这个手写版按字符。")
-    print("    这不是手写错了，是**它算的是另一件事**。")
+    mismatched = [
+        1
+        for (a, b), h in zip(pairs, hand, strict=True)
+        if int(duck_scalar(con, f"levenshtein('{a}','{b}')")) != h
+    ]
+    if not mismatched:
+        print("  → **英文上一致，中文上也一致** ——")
+        print("    因为 2.0.1 的 DuckDB 内置函数**已经按字符算了**，")
+        print("    跟这个手写的字符级实现对得上。")
+        print()
+        print("    **2.0.0 上这一列全是「❌ 不一致」** —— 那时候 DuckDB 按字节，")
+        print("    手写版按字符，两边算的根本不是同一件事。")
+        print("    → 升到 2.0.1 之后，Polars 侧手写的字符级实现**第一次跟得上** DuckDB。")
+    else:
+        print("  → **两边有对不上的行** —— 具体哪几行、差多少，见上面的表。")
+        print("    对不上就说明两边算的不是同一件事（粒度不同，或者手写有 bug）。")
     print()
-    print("  想要跟 DuckDB 逐位一致，把参考实现改成按字节就行：")
+    print("  想要**故意**跟 2.0.0 的老结果对上，把参考实现改成按字节就行：")
     print("    levenshtein_ref(a, b, on_bytes=True)")
-    print("    —— 但那样就把 DuckDB 的中文语义问题一起继承过来了。")
+    print("    —— 但那样就把 2.0.0 的中文语义问题一起继承过来了。")
     print()
 
 
@@ -723,8 +807,8 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, pairs: int, repeat: int
         )
 
     results = [
-        ("DuckDB  levenshtein（内置，字节级）", duck_lev),
-        ("DuckDB  jaro_similarity（内置，字节级）", duck_jaro),
+        ("DuckDB  levenshtein（内置，字符级）", duck_lev),
+        ("DuckDB  jaro_similarity（内置，字符级）", duck_jaro),
         ("Polars  map_elements 手写（字符级）", pol_hand_chars),
         ("Polars  map_elements 手写（字节级）", pol_hand_bytes),
     ]
@@ -758,7 +842,7 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, pairs: int, repeat: int
         )
     print()
 
-    duck_lev_ms = measured["DuckDB  levenshtein（内置，字节级）"]
+    duck_lev_ms = measured["DuckDB  levenshtein（内置，字符级）"]
     pol_ms = measured["Polars  map_elements 手写（字符级）"]
     print(f"  → Polars 手写比 DuckDB 内置慢 **{pol_ms / duck_lev_ms:.1f}×**。")
     print()
@@ -785,13 +869,18 @@ def scenario_performance(con: duckdb.DuckDBPyConnection, pairs: int, repeat: int
     print("       在 Polars 里 `str.split('')` 能把字符串拆成字符列表（实测可以），")
     print("       可以基于它做向量化的比较 ——")
     print("       但**编辑距离本身还是得自己写**，拆字符只是省掉编码那一步。")
+    print()
+    print("  **但如果你的目标是「跟 2.0.0 的老结果对上」**：")
+    print("    DuckDB 2.0.1 的内置函数**给不出**字节级的数了 ——")
+    print("    它只会给字符级的。想要老口径，只能自己在 SQL 里按字节算，")
+    print("    或者把 2.0.0 的结果先存下来当基线。")
 
 
 # ---------------------------------------------------------------- 7. 英文对照
 
 
 def scenario_english_baseline(con: duckdb.DuckDBPyConnection) -> None:
-    section("场景 7 · 英文对照：同样的函数，同样的结论")
+    section("场景 7 · 英文对照：字符级和字节级在英文上完全重合")
 
     print("  英文的坑要小得多 —— 1 个字母 = 1 个字节，字符级和字节级完全重合。")
     print()
@@ -826,9 +915,11 @@ def scenario_english_baseline(con: duckdb.DuckDBPyConnection) -> None:
         )
     print()
     if all_same:
-        print("  → **英文上三个数完全一样**，所以字节级这个坑在英文数据上看不出来。")
-        print("    这就是为什么这个差异能活这么久 —— ")
+        print("  → **英文上三个数完全一样** —— 字符级和字节级在英文上根本分不出来。")
+        print("    这就是 2.0.0 那个字节级行为能活这么久的原因：")
         print("    英文语料上一切正常，一换中文就全错。")
+        print("    也正因为英文上看不出来，2.0.1 把粒度换成字符级之后，")
+        print("    **英文用户一点察觉都没有** —— 只有中文数据的对账才会发现结果变了。")
         print()
     print("  另外注意大小写：")
     v_case = duck_scalar(con, "levenshtein('air fryer 5l','air fryer 5L')")
@@ -863,14 +954,18 @@ def main() -> None:
     print("=" * 74)
     print("  ❌ 能力差距：DuckDB 有 8 个内置的字符串相似度/编辑距离函数，")
     print("     Polars 47 个字符串方法里一个都没有，整个 Expr API 里也没有。")
-    print("  ⚠️ 实锤的坑：这些函数**全部按 UTF-8 字节算**，不是按字符 ——")
-    print("     一个中文字 = 3 个字节，于是 `levenshtein <= 2` 在中文上")
-    print("     既会漏掉真重复（同为错一个字，字节距离 2 或 3），也会抓住假重复。")
-    print("  ✅ 一致的：函数本身的算法（编辑距离、Jaro、Jaccard 的定义）两边没差别，")
-    print("     差别只在**粒度**；英文数据上字节级 = 字符级，看不出问题。")
+    print("  ⚠️ 版本之间变了语义：2.0.0 上这 8 个函数**全部按 UTF-8 字节算**，")
+    print("     2.0.1 全改成了**按字符算** —— 同一个阈值 `levenshtein <= 2`，")
+    print("     两个版本判出来的集合不一样，而且**不报错、不告警**。")
+    print("     中文上尤其明显：「无线蓝牙耳机」↔「蓝牙无线耳机」是 10 还是 4，")
+    print("     取决于版本。")
+    print("  ✅ 一致的：函数本身的算法（编辑距离、Jaro、Jaccard 的定义）两边没差别；")
+    print("     2.0.1 上 DuckDB 的内置函数跟「字符级参考」逐值对得上，")
+    print("     跟 Polars 手写的字符级版本语义一致 —— 差的只是「Polars 得自己写」。")
     print()
-    print("  → 记住这一条就够：**DuckDB 的相似度函数是字节级的，")
-    print("    中文上的阈值没法靠「倍数」换算出来 —— 只能自己按字符算。**")
+    print("  → 记住这一条就够：**DuckDB 的相似度函数在 2.0.0 是字节级、2.0.1 是字符级，")
+    print("    升级前后必须拿真实数据重跑一遍对账 —— 这不是能靠读文档发现的变更。**")
+    print("    Polars 那边则始终得自己按字符算（或者干脆换到 DuckDB 算）。")
     print()
 
 

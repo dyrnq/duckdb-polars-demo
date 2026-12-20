@@ -175,11 +175,84 @@ def scenario_precision(con: duckdb.DuckDBPyConnection) -> None:
     print(f"    cast 到 Datetime('us')：{s_us.to_list()[0]}")
 
     print()
-    print("  顺带看一眼 epoch 转换 —— 同样的舍入：")
+    print("  顺带看一眼 epoch 转换 —— 这里 2.0.1 跟 2.0.0 **不一样**：")
     duck_epoch = _one(con, "SELECT epoch_us(TIMESTAMP_NS '2024-01-01 00:00:00.123456789')")
     print(f"    DuckDB  epoch_us(TIMESTAMP_NS '2024-01-01 00:00:00.123456789') = {duck_epoch}")
     print(f"    Polars  cast 到 us 后的 epoch(ms) = {s_us.cast(pl.Int64).to_list()[0] // 1000}")
     print()
+    print("    2.0.0 上 `epoch_us` 是**跟着 cast 一起四舍五入**的；")
+    print("    2.0.1 把它改成了**截断** —— 于是同一个时间戳，两条路给出的数不一样：")
+    print()
+    print("    （cast = 先 `::TIMESTAMP` 舍到微秒，再取 epoch_us）")
+    print()
+    print(
+        "      "
+        + common.pad("时间戳", 26)
+        + common.pad_left("epoch_us(ns)", 18)
+        + common.pad_left("epoch_us(cast)", 18)
+        + "  差(us)"
+    )
+    print("      " + "-" * 70)
+    for tstamp in [
+        "00:00:00.123456789",
+        "00:00:00.999999999",
+        "00:00:00.500000500",
+    ]:
+        direct = _one(con, f"SELECT epoch_us(TIMESTAMP_NS '2024-01-01 {tstamp}')")
+        via_cast = _one(
+            con, f"SELECT epoch_us(CAST(TIMESTAMP_NS '2024-01-01 {tstamp}' AS TIMESTAMP))"
+        )
+        print(
+            "      "
+            + common.pad(tstamp, 26)
+            + common.pad_left(str(direct), 18)
+            + common.pad_left(str(via_cast), 18)
+            + f"  {via_cast - direct}"
+        )
+    print()
+    print("    → **2.0.1 的 epoch_us 走的是截断，cast 走的还是四舍五入** ——")
+    print("      同一个瞬间，两条路差 1 微秒。要跟老结果对齐，先想清楚用哪条路。")
+    print()
+
+    # ---- 顺手把 epoch_* 在各种时间类型上的行为扫一遍
+    print("    **再往下扫一层：epoch_* 对各种时间类型的支持情况**")
+    print()
+    print(
+        "      "
+        + common.pad("时间类型", 18)
+        + common.pad("epoch_ms", 26)
+        + common.pad("epoch_us", 20)
+        + "epoch_ns"
+    )
+    print("      " + "-" * 88)
+    for ttype, lit in [
+        ("TIMESTAMP", "2024-01-01 00:00:00.123456"),
+        ("TIMESTAMPTZ", "2024-01-01 00:00:00+00"),
+        ("TIMESTAMP_MS", "2024-01-01 00:00:00.123"),
+        ("TIMESTAMP_NS", "2024-01-01 00:00:00.123456789"),
+        ("TIMESTAMP_S", "2024-01-01 00:00:00"),
+    ]:
+        cells = []
+        for fn in ("epoch_ms", "epoch_us", "epoch_ns"):
+            try:
+                cells.append(str(_one(con, f"SELECT {fn}({ttype} '{lit}')")))
+            except Exception as exc:
+                cells.append(f"❌ {type(exc).__name__}")
+        print(
+            "      "
+            + common.pad(ttype, 18)
+            + common.pad(cells[0], 26)
+            + common.pad(cells[1], 20)
+            + cells[2]
+        )
+    print()
+    print("    → **2.0.1 上 `epoch_ms` 在非微秒的时间类型上直接抛异常**：")
+    print("      `Conversion Error: Unimplemented type for cast (INT64 -> INT64)`。")
+    print("      **2.0.0 上这几个都能正常算。**")
+    print("      → 这是一条**回归**，不是新语义：能算的变成了不能算。")
+    print("      绕法：先 cast 成 `TIMESTAMP`（或改用 `epoch_us` / `epoch_ns`）。")
+    print()
+
     print("  注意：orders.parquet 里存的就是 timestamp[ns]，")
     print("  DuckDB 读进来是 TIMESTAMP_NS（无损），但只要 cast 成 TIMESTAMP 就开始舍入。")
 
@@ -428,7 +501,7 @@ def scenario_parquet(con: duckdb.DuckDBPyConnection) -> None:
         print(f"    {name:<10} → {dtype}")
     print(f"    aware 的值：{df_duck['aware'].to_list()[0]}")
     print()
-    print("  DuckDB 读 Polars 写的文件（走 Arrow，绕开 TIMESTAMPTZ→Python 需要 pytz 的坑）：")
+    print("  DuckDB 读 Polars 写的文件（走 Arrow，绕开 TIMESTAMPTZ→Python 那条路的坑）：")
     rel = con.sql(f"SELECT * FROM read_parquet('{pol_path}')")
     at = rel.to_arrow_table()
     rel.close()
@@ -444,10 +517,13 @@ def scenario_parquet(con: duckdb.DuckDBPyConnection) -> None:
     print("  要保留原始时区，得自己额外存一列 —— 两个引擎都不会替你记。")
 
     print()
-    print("  顺带提醒一个 DuckDB 的环境依赖：")
+    print("  顺带一提 DuckDB 的这个环境依赖 —— **2.0.1 起已经没有了**：")
     try:
         val = con.execute("SELECT TIMESTAMPTZ '2024-01-01 12:00:00+08'").fetchone()[0]
         print(f"    直接把 TIMESTAMPTZ 转成 Python 对象 → {val!r}")
+        print("      （2.0.0 上这一步会报 `Required module 'pytz' failed to import` ——")
+        print("       DuckDB 当时要靠 pytz 才能把带时区的时间转成 Python datetime。")
+        print("       2.0.1 改成用标准库 zoneinfo 了，跟 Polars 一样，不再多一个依赖。）")
     except Exception as e:
         reason = str(e).splitlines()[0]
         print(f"    直接把 TIMESTAMPTZ 转成 Python 对象 → {type(e).__name__}: {reason}")
@@ -743,8 +819,11 @@ def summary() -> None:
     print("  9. 运算：**月末对齐两边完全一致**（1 月 31 日加一个月都落到 2 月 29 日）。")
     print("     真正分叉的是「加一天」：`+ pl.duration(days=1)` 和 DuckDB 一样是绝对 +24 小时，")
     print("     `dt.offset_by('1d')` 是日历加一天 —— 跨夏令时差一小时。")
-    print("  10. DuckDB 把 TIMESTAMPTZ 转成 Python 对象需要 pytz；走 Arrow 不需要。")
-    print("      Polars 用标准库 zoneinfo，没有这个依赖。")
+    print("  10. DuckDB 把 TIMESTAMPTZ 转成 Python 对象，**2.0.0 需要 pytz、2.0.1 不需要**")
+    print("      （2.0.1 换成标准库 zoneinfo 了，跟 Polars 一样）。")
+    print("      走 Arrow 那条路两个版本都不需要。")
+    print("  11. `epoch_us(TIMESTAMP_NS)` 的取整 2.0.1 改成**截断**（2.0.0 是四舍五入），")
+    print("      而 `::TIMESTAMP` 的 cast 还是四舍五入 —— 于是 2.0.1 上这两条路差 1 微秒。")
 
 
 # ---------------------------------------------------------------- 入口

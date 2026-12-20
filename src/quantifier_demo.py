@@ -197,6 +197,33 @@ def scenario_vocabulary(con: duckdb.DuckDBPyConnection) -> None:
         print(f"    {common.pad(label, 16)} -> {fmt(got)}")
     print("    → ANY 在空集上是 FALSE，ALL 在空集上是 TRUE；")
     print("      连 `NULL > ALL(∅)` 都是 TRUE —— 空集上的全称量词根本不看比较本身。")
+    print()
+
+    # ---- 量词能不能吃数组？
+    print("  量词除了吃子查询，还能吃**数组** —— 这里 2.0.1 跟 2.0.0 不一样：")
+    print()
+    array_cases = [
+        ("x = ANY(ARRAY[1,2,3])", "SELECT 2 = ANY(ARRAY[1,2,3])"),
+        ("x = ALL(ARRAY[2,2])", "SELECT 2 = ALL(ARRAY[2,2])"),
+        ("x = ANY(ARRAY(SELECT …))", "SELECT 2 = ANY(ARRAY(SELECT * FROM range(1,4)))"),
+        ("x = ALL(ARRAY(SELECT …))", "SELECT 2 = ALL(ARRAY(SELECT * FROM (VALUES (2),(2)) t(x)))"),
+        (
+            "x = ANY(ARRAY(SELECT …)) 带 NULL",
+            "SELECT 2 = ANY(ARRAY(SELECT * FROM (VALUES (1),(NULL)) t(x)))",
+        ),
+    ]
+    for label, sql in array_cases:
+        try:
+            got = rows_of(con, sql)[0][0]
+            print(f"    {common.pad(label, 30)} -> {fmt(got)}")
+        except Exception as exc:
+            print(f"    {common.pad(label, 30)} -> ❌ {type(exc).__name__}")
+    print()
+    print("    → **数组字面量 `ARRAY[…]` 两版都能用；`ARRAY(SELECT …)` 只有 2.0.1 能用**")
+    print("      （2.0.0 上是 `Binder Error: Cannot compare values of type INTEGER_LITERAL")
+    print("      and BIGINT[] in IN/ANY/ALL clause`）。")
+    print("    → 带 NULL 那个给 NULL（UNKNOWN），跟子查询形式一个口径 ——")
+    print("      三值逻辑对数组和子查询一视同仁。")
 
 
 # ---------------------------------------------------------------- 2. is_in 不是 ANY
@@ -714,6 +741,7 @@ def scenario_cost(con: duckdb.DuckDBPyConnection, rows: int, repeat: int) -> Non
         + common.pad_left("最快 (ms)", 12)
     )
     print("  " + "-" * 60)
+    medians: dict[str, float] = {}
     for label, fn in results:
         fn()
         times: list[float] = []
@@ -721,12 +749,19 @@ def scenario_cost(con: duckdb.DuckDBPyConnection, rows: int, repeat: int) -> Non
             t0 = time.perf_counter()
             fn()
             times.append(time.perf_counter() - t0)
+        # 存**表里显示的那个数**（一位小数）—— 倍数要跟读者看到的一致。
+        medians[label] = round(statistics.median(times) * 1000, 1)
         print(
             "  "
             + common.pad(label, 34)
             + common.pad_left(f"{statistics.median(times) * 1000:.1f}", 14)
             + common.pad_left(f"{min(times) * 1000:.1f}", 12)
         )
+
+    # 解读里的每个倍数都得从这张表算出来，不能写死在文案里。
+    r_join = medians["DuckDB  手工 join + group_by"] / medians["DuckDB  相关标量子查询"]
+    r_cross = medians["Polars  cross join + group_by"] / medians["DuckDB  手工 join + group_by"]
+    r_asof = medians["DuckDB  相关标量子查询"] / medians["Polars  join_asof"]
 
     print("\n  口径：两个 parquet 在计时前已物化 —— DuckDB 侧是内存表 big_t / big_s，")
     print("  Polars 侧是内存里的 DataFrame，所以计时**不含读盘**。")
@@ -767,15 +802,17 @@ def scenario_cost(con: duckdb.DuckDBPyConnection, rows: int, repeat: int) -> Non
 
     print("\n解读：")
     print("  · **DuckDB 的相关标量子查询并不慢** —— 优化器改写成 delim join 之后，")
-    print("    它比「手工把相关条件拆成普通 join」**快好几倍**：")
+    print(f"    它比「手工把相关条件拆成普通 join」**快 {r_join:.1f} 倍**：")
     print("    拆开写的那条要先物化整个范围连接的结果，再聚合回去。")
     print("    → 迁移时**别把相关子查询手工拆开**，DuckDB 那边留着原样最好。")
     print("  · **LATERAL 和相关标量子查询基本同价**（DuckDB 把 LATERAL 也改写成连接了），")
     print("    所以「LATERAL 慢」也是个过时经验。")
     print("  · **Polars 的 cross join 走的是同一条路**（范围连接），")
-    print("    代价是 DuckDB 手写 join 的一半左右 —— 因为 Polars 不用把结果再聚合回标量；")
+    print(
+        f"    代价是 DuckDB 手写 join 的 {r_cross:.2f} 倍 —— 因为 Polars 不用把结果再聚合回标量；"
+    )
     print("    但 `join_asof` 是**另一个算法**：它是排序归并，线性，")
-    print("    所以快了**两个数量级以上** —— 代价是它只能算「最近的一行」，")
+    print(f"    所以快了 **{r_asof:.0f} 倍**（两个数量级以上） —— 代价是它只能算「最近的一行」，")
     print("    而且匹配的是 `<=`（DuckDB 那边写 `<` 的话边界对不上）。")
     print("  · **`map_elements` 是 LATERAL 的字面翻译**，慢在「每行进一次 Python」；")
     print("    但只要你的查找逻辑是「对有序数组二分」，它其实很划算 ——")

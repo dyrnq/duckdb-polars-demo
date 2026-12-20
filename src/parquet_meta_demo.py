@@ -438,6 +438,27 @@ def scenario_row_groups(
     ):
         print(f"      · {c}")
     print()
+    new_cols = [
+        c
+        for c in cols
+        if c
+        in (
+            "column_index_offset",
+            "column_index_length",
+            "offset_index_offset",
+            "offset_index_length",
+        )
+    ]
+    if new_cols:
+        print("    **2.0.1 比 2.0.0 多 4 列**（2.0.0 是 33 列）：")
+        for c in new_cols:
+            print(f"      · {c}")
+        print("    这四列是 **Parquet 里两种索引在文件中的字节位置**：")
+        print("      `column_index_*` 是列索引（每个列块一页，记录 min/max 的索引），")
+        print("      `offset_index_*` 是偏移索引（行组内每个数据页的位置索引）。")
+        print("      → **「行组裁剪」用的就是列索引** —— ")
+        print("        想知道剪枝有没有生效，看的就是这几列在不在、指向哪儿。")
+        print()
 
     print("  **排好序**那份文件里，v 列的行组统计：")
     print()

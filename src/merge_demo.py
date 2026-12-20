@@ -352,6 +352,11 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
         )
         duck = duck_rows(con, "SELECT id, v, note FROM tgt ORDER BY id")
         show_rows(duck, "DuckDB 合并后")
+        print()
+        print("      → **DuckDB 2.0.1 不报错了**：目标行还是只被改了一次，")
+        print("        源里那两行**只有一行生效**，另一行**静默丢掉**。")
+        print("        （2.0.0 上这里是 InvalidInputException：")
+        print("          「一个目标行不能被影响两次」。2.0.1 把这个检查去掉了。）")
     except Exception as exc:
         print(f"      DuckDB → {type(exc).__name__}：")
         print(f"        {exc}")
@@ -359,6 +364,81 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
         print("      → **DuckDB 报错**：一个目标行不能被影响两次。")
         print("        源不唯一的时候，这句话是救命的 ——")
         print("        换句话说，DuckDB 认「源必须唯一」这条规则。")
+    print()
+
+    # 「哪一行生效」有没有规则？把源表换几种写法构造一遍，实测看。
+    print("      **但「哪一行生效」没有可依赖的规则** ——")
+    print("      同一份数据，换几种写法构造源表，生效的行就变了：")
+    print()
+    # 每种构造都带上源表里 v 的实际顺序 —— 「哪一行生效」要按行序算，不能按值猜。
+    constructions = [
+        (
+            "VALUES (2,200),(2,300)",
+            "SELECT * FROM (VALUES (2,200),(2,300)) t(id,v)",
+            [200, 300],
+        ),
+        (
+            "VALUES (2,300),(2,200)",
+            "SELECT * FROM (VALUES (2,300),(2,200)) t(id,v)",
+            [300, 200],
+        ),
+        (
+            "VALUES (2,200),(2,300),(2,400)",
+            "SELECT * FROM (VALUES (2,200),(2,300),(2,400)) t(id,v)",
+            [200, 300, 400],
+        ),
+        (
+            "VALUES (2,400),(2,300),(2,200)",
+            "SELECT * FROM (VALUES (2,400),(2,300),(2,200)) t(id,v)",
+            [400, 300, 200],
+        ),
+        (
+            "UNION ALL (200,300)",
+            "SELECT 2 AS id, 200 AS v UNION ALL SELECT 2, 300",
+            [200, 300],
+        ),
+        (
+            "UNION ALL (300,200)",
+            "SELECT 2 AS id, 300 AS v UNION ALL SELECT 2, 200",
+            [300, 200],
+        ),
+    ]
+    print("        " + common.pad("源表的写法", 38) + "生效的是哪一行")
+    print("        " + "-" * 60)
+    positions: list[str] = []
+    for label, sql, src_vs in constructions:
+        c2 = duckdb.connect()
+        try:
+            c2.execute("CREATE TABLE tgt(id INT, v INT, note VARCHAR)")
+            c2.execute("INSERT INTO tgt VALUES (1, 10, 'a'), (2, 20, 'b')")
+            c2.execute(f"CREATE TABLE src AS {sql}")
+            c2.execute(
+                "MERGE INTO tgt USING src ON tgt.id = src.id "
+                "WHEN MATCHED THEN UPDATE SET v = src.v "
+                "WHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)"
+            )
+            v = c2.execute("SELECT v FROM tgt WHERE id = 2").fetchone()[0]
+        finally:
+            c2.close()
+        idx = src_vs.index(v)
+        if idx == 0:
+            pos = "第一行"
+        elif idx == len(src_vs) - 1:
+            pos = "最后一行"
+        else:
+            pos = f"第 {idx + 1} 行"
+        positions.append(pos)
+        print("        " + common.pad(label, 38) + f"v={v}（{pos}）")
+    print()
+    firsts = sum(1 for p in positions if p == "第一行")
+    lasts = sum(1 for p in positions if p == "最后一行")
+    print(f"        → {len(positions)} 种写法里，{firsts} 次取了源里的第一行，")
+    print(f"          {lasts} 次取了最后一行 —— **没有可依赖的规则**。")
+    print("        同一张表反复跑是稳的，但你怎么把源写进去，它就怎么算。")
+    print()
+    print("      → 所以 2.0.1 之后，「源必须唯一」这条规矩得**你自己保证**：")
+    print("        源表先去重（`SELECT DISTINCT ON (key) ...` 或先 `GROUP BY`），")
+    print("        再 MERGE。指望引擎帮你拦，已经指望不上了。")
     print()
 
     tgt_df = to_frame(target, TARGET_COLUMNS)
@@ -371,6 +451,11 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
     print("        Polars 自己的 docstring 写了：")
     print("        「'left' will keep all rows from the left table; **rows may be")
     print("        duplicated** if multiple rows in the right frame match the left row's key.」")
+    print()
+    print("      **两边的错法不一样，但都很坏**：")
+    print("        DuckDB：行数不变（还是 2 行），但**哪一行的值生效不确定**。")
+    print("        Polars：行数变成 3，目标行被复制成两行。")
+    print("        前者是对账对不上，后者是脏数据。")
     print()
 
     # (b) 重复键落到「插入」分支
@@ -391,8 +476,9 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
     show_frame(polars2, "Polars 合并后")
     print()
     print("      → **两个引擎都插了两行 id=7，而且都不报错。**")
-    print("        DuckDB 上一节那个「不能影响同一行两次」的检查，")
-    print("        **只管更新分支，不管插入分支** —— 源里两行都没匹配上，")
+    print("        2.0.0 上 DuckDB 那个「不能影响同一行两次」的检查")
+    print("        **只管更新分支，不管插入分支**；2.0.1 把检查整个去掉了，")
+    print("        但插入分支的行为**没变** —— 源里两行都没匹配上，")
     print("        目标表的两行都是「新增」，不冲突。")
     print()
 
@@ -404,11 +490,17 @@ def scenario_duplicate_keys(con: duckdb.DuckDBPyConnection) -> None:
             "MERGE INTO tgt_pk USING src ON tgt_pk.id = src.id "
             "WHEN NOT MATCHED THEN INSERT (id, v) VALUES (src.id, src.v)"
         )
+        print("      目标表换成带 PRIMARY KEY 的 —— 这次**没有**被拦：")
+        pk_rows = duck_rows(con, "SELECT id, v FROM tgt_pk ORDER BY id")
+        print(f"        {pk_rows}")
+        print()
+        print("      → 注意：拦不住插入分支的这种重复，**靠的是主键约束**，")
+        print("        不是 MERGE 自己查的。主键去掉，两行照样插进去。")
     except Exception as exc:
         print("      目标表换成带 PRIMARY KEY 的 —— 这次被约束拦住了：")
         print(f"        {type(exc).__name__}: {exc}")
         print()
-        print("      → 所以「源必须唯一」这条规则，**DuckDB 靠约束兜底**，")
+        print("      → 所以「源必须唯一」这条规矩，**DuckDB 现在只能靠约束兜底**，")
         print("        不是靠 MERGE 自己查。目标表没有主键的话，两行照样插进去。")
     print()
 
@@ -686,10 +778,12 @@ def main() -> None:
     print("     Polars 侧都得自己拼，条件分支尤其要把源拆开再拼回去。")
     print()
     print("  3. **对不齐的部分 ①：重复键。**")
-    print("     DuckDB 在**更新**分支上报错（一个目标行不能被影响两次）；")
+    print("     DuckDB 2.0.1 在**更新**分支上**不再报错**了（2.0.0 会报")
+    print("     「一个目标行不能被影响两次」）—— 源里的重复行只有一行生效，")
+    print("     哪一行生效**没有可依赖的规则**（实测 6 种源表写法：")
+    print("     生效行落在第一行 2 次、最后一行 4 次）。")
     print("     Polars 静默把目标行复制成两行。")
-    print("     但在**插入**分支上两个引擎都插两行、都不报错 ——")
-    print("     DuckDB 的检查不管插入分支，靠主键约束兜底。")
+    print("     插入分支上两个引擎都插两行、都不报错 —— 靠主键约束兜底。")
     print()
     print("  4. **对不齐的部分 ②：NULL 键。** 结果两边一致（NULL 算没匹配，")
     print("     目标表里会出现两行 id=NULL），但 Polars 的手工拼法在")

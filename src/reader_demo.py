@@ -6,16 +6,16 @@
 本机实测（8 核，100 万行 × 10 列，ZSTD，1 个行组）：
 
     reader         冷进程      热进程(2)   热进程(3)
-    carquet          65.6         50.4        44.6
-    Polars           76.9         48.8        48.9
-    pyarrow          99.0         35.3        36.7
-    DuckDB→Arrow    115.2         97.8        97.7
+    carquet          64.2         40.1        45.8
+    Polars          101.2         45.6        63.6
+    pyarrow         112.0         35.0        35.8
+    DuckDB→Arrow    118.5        107.0       109.2
 
 三个必须记住的实测结论：
 
-> **① 口径不对，数字能差 40 多倍。**
+> **① 口径不对，数字能差百倍。**
 >
-> 同一个文件、同一份数据，最快的一次 34 ms、最慢的一次 1543 ms（`fetchall()`）。
+> 同一个文件、同一份数据，最快的一次 15 ms、最慢的一次 1513 ms（`fetchall()`）。
 > 差在哪：冷进程还是热进程、读整表还是读一列、DuckDB 用哪个物化端点。
 > **报一个「读 parquet 花了 X ms」而不说口径，等于没报。**
 
@@ -23,13 +23,13 @@
 >
 > DuckDB 的 parquet 扫描恒定 52 ms（线程数从 1 加到 8 一点没变 ——
 > 它的扫描是**按行组并行**的，这份文件只有 1 个行组，用不上），
-> 后面还串着「收集结果 92 ms + 转 Arrow 10 ms」。
+> 后面还串着「收集结果 96 ms + 转 Arrow 16 ms」。
 > 它的 reader 不慢，**它的产物管道长**。
 
 > **③ 没有永远的赢家 —— 行组数决定谁能用上并行。**
 >
 > 1 个行组的文件：carquet 最快，Polars 紧随其后。
-> 拆成 8 个行组：Polars 用上了行组级并行（快近 3 倍），DuckDB 也跟上，
+> 拆成 8 个行组：Polars 用上了行组级并行（快近 4 倍），DuckDB 也跟上，
 > 而单线程 SIMD 的 carquet 因为文件变大了反而变慢。
 > **选 reader 之前先看你的文件有几个行组。**
 
@@ -82,6 +82,14 @@ READERS = [
 ]
 
 # DuckDB 的几个物化端点 —— 同一份数据，物化成不同的东西，代价差一个数量级
+# 所有测到的毫秒数 —— 「实测跨度」这个结论要靠它算，不能写死在文案里。
+MEASURED_MS: list[float] = []
+
+# 每个 reader 的实测结果：label → (冷进程中位, 热进程第 2 次, 热进程第 3 次)
+READER_RESULTS: dict[str, tuple[float, float, float]] = {}
+# 行组数的实测结果：label → (1 个行组 ms, 8 个行组 ms)
+RG_RESULTS: dict[str, tuple[float, float]] = {}
+
 DUCKDB_ENDPOINTS = [
     (".arrow()（惰性流，数据还没解码）", "arrow_lazy"),
     ("sql().to_arrow_table()", "sql_arrow"),
@@ -187,7 +195,8 @@ def same_data(a: pl.DataFrame, b: pl.DataFrame) -> bool:
 # ---------------------------------------------------------------- 冷进程测量
 #
 # 为什么必须另起进程：同一个进程里重复读同一个文件，各 reader 都会吃到自己的
-# 内部缓存 —— pyarrow 实测首读 98 ms、第二次 36 ms，差的不是 IO，是缓存命中。
+# 内部缓存 —— pyarrow 的首读比同进程第二次慢好几倍（具体数字见下面 §1 的表），
+# 差的不是 IO，是缓存命中。
 # 「一进程一读」测的才是「这个程序第一次打开这个文件要多久」。
 
 
@@ -309,6 +318,8 @@ def scenario_readers(path: Path, repeat: int) -> None:
             del obj
 
         same = "✅" if same_data(ref, to_polars(read_once(reader, str(path), "all"))) else "❌"
+        MEASURED_MS.extend([median(cold), warm[1], warm[2]])
+        READER_RESULTS[label] = (median(cold), warm[1], warm[2])
         rows.append([label, f"{median(cold):.1f}", f"{warm[1]:.1f}", f"{warm[2]:.1f}", same])
 
     print_table(
@@ -379,6 +390,7 @@ def scenario_row_groups(path: Path) -> None:
                 verdict = f"慢 {1 / gain:.1f}×"
             else:
                 verdict = "没变"
+            RG_RESULTS[label] = (t_one, t_two)
             rows_out.append([label, f"{t_one:.1f}", f"{t_two:.1f}", verdict])
 
         print()
@@ -396,9 +408,14 @@ def scenario_row_groups(path: Path) -> None:
         print("    · 反倒变慢 = 多读的字节把省下来的时间吃掉了")
         print()
         print("  ⚠️ 注意文件变大了：ZSTD 是**按行组独立压缩**的，行组切碎就没有冗余可压。")
-        print(
-            "     所以拆行组本质是**拿文件体积换并行**：多核的 reader 净赚，单线程的 reader 净亏。"
-        )
+        # 「谁赚谁亏」按实测说 —— 有的轮次单线程的 reader 也变慢了，不能写死。
+        slower = [(lb, b / a) for lb, (a, b) in RG_RESULTS.items() if b / a > 1.05]
+        if slower:
+            lb, ratio = slower[0]
+            tail = f"单线程的 reader 净亏（{lb} 慢了 {ratio:.1f} 倍）"
+        else:
+            tail = "单线程的 reader 也没占到便宜（多读的字节把省下来的时间吃回去了）"
+        print(f"     所以拆行组本质是**拿文件体积换并行**：多核的 reader 净赚，{tail}。")
         print("     上面那一列是「多付了 24% 的字节之后」的净结果，不是纯粹的并行收益。")
 
         # 行组数不只决定「谁能并行」，还决定「同一份数据哪条通道快」。
@@ -428,6 +445,32 @@ def scenario_row_groups(path: Path) -> None:
 
 
 # ---------------------------------------------------------------- 场景 3
+
+
+def profile_scan_ms(path: Path, prof: Path, threads: int) -> float:
+    """跑一次带 profiling 的全表扫描，返回 TABLE_SCAN 阶段的耗时（ms）。"""
+    con = duckdb.connect()
+    try:
+        con.sql(f"SET threads={threads}")
+        con.sql("PRAGMA enable_profiling='json'")
+        con.sql(f"PRAGMA profiling_output='{prof}'")
+        con.sql(f"SELECT * FROM read_parquet('{path}')").to_arrow_table()
+        con.sql("PRAGMA disable_profiling")
+        data = json.loads(prof.read_text(encoding="utf-8"))
+        scan = 0.0
+
+        def walk(node: dict) -> None:
+            nonlocal scan
+            if node.get("type") == "TABLE_SCAN":
+                scan = node.get("timing", 0.0)
+            for child in node.get("children", []) or []:
+                walk(child)
+
+        for node in data.get("operator", []):
+            walk(node)
+        return scan * 1000
+    finally:
+        con.close()
 
 
 def scenario_duckdb(path: Path) -> None:
@@ -484,8 +527,20 @@ def scenario_duckdb(path: Path) -> None:
         print("  **扫 parquet 只占三成** —— 剩下七成是「把结果变成你要的那个东西」。")
 
         print()
+        print("同一份扫描，线程数从 1 加到 8 —— **扫 parquet 的时间几乎没变**：")
+        rows = []
+        for t in (1, 2, 4, 8):
+            ms = profile_scan_ms(path, prof_dir / f"prof_t{t}.json", t)
+            rows.append([str(t), f"{ms:.1f}"])
+        print_table(["线程数", "扫 parquet (ms)"], rows, [">", ">"])
+        print()
+        print("  原因：parquet 的扫描是**按行组并行**的 —— 这份文件只有 1 个行组，")
+        print("  只有一个可并行的单元，线程加上去只是多一份等待。")
+
+        print()
         print("同一个 DuckDB 查询，物化成不同的东西，代价差一个数量级：")
         rows = []
+        endpoint_medians: list[float] = []
         for label, key in DUCKDB_ENDPOINTS:
             times = []
             for _ in range(3):
@@ -494,6 +549,8 @@ def scenario_duckdb(path: Path) -> None:
                 obj = endpoint_read(key, str(path))
                 times.append((time.perf_counter() - t0) * 1000)
                 del obj
+            MEASURED_MS.append(median(times))
+            endpoint_medians.append(median(times))
             rows.append([label, f"{median(times):.1f}"])
         print_table(["物化端点", "耗时 (ms)"], rows, ["<", ">"])
         print()
@@ -501,8 +558,14 @@ def scenario_duckdb(path: Path) -> None:
             "  · `.arrow()` 是**惰性**的（返回 RecordBatchReader），数据还没解码 ——"
             " 不能拿它报「读文件花了多久」"
         )
+        fetch_ms = next(
+            ms
+            for (label, _), ms in zip(DUCKDB_ENDPOINTS, endpoint_medians, strict=True)
+            if label.startswith("fetchall")
+        )
         print(
-            "  · `fetchall()` 是纯 python 元组，一百万行要 1500 ms —— 下游要 python 对象就是这个价"
+            f"  · `fetchall()` 是纯 python 元组，一百万行要 {fetch_ms:.0f} ms ——"
+            " 下游要 python 对象就是这个价"
         )
         print("  · `execute().to_arrow_table()` 上面那条 DuckDB 自己的警告说它「会多拷一份」，")
         print("    本机实测（在这份 1 个行组的文件上）它反而更快 —— 警告讲的是**内存**不是时间，")
@@ -590,24 +653,48 @@ def run_init_here(reader: str, path: str) -> None:
 
 def conclusion() -> None:
     section("结论")
+    lo = min(MEASURED_MS)
+    hi = max(MEASURED_MS)
+
+    # 3 —— 行组数：倍数和「谁赚谁亏」都从场景 2 的实测里取，不能写死
+    p_gain = RG_RESULTS["Polars"][0] / RG_RESULTS["Polars"][1]
+    d_gain = RG_RESULTS["DuckDB"][0] / RG_RESULTS["DuckDB"][1]
+    fastest_one = min(RG_RESULTS.items(), key=lambda kv: kv[1][0])
+    if "carquet" in RG_RESULTS:
+        c1, c8 = RG_RESULTS["carquet"]
+        ratio = c8 / c1
+        if ratio > 1.05:
+            c_txt = f"反倒慢了（{ratio:.1f} 倍）"
+        elif ratio < 0.95:
+            c_txt = f"反倒快了（{1 / ratio:.1f} 倍）"
+        else:
+            c_txt = f"几乎没变（{c1:.1f} → {c8:.1f} ms）"
+    else:
+        c_txt = "（这轮没装 carquet，跳过）"
+
+    # 4 —— reader 之间的差距：同一进程状态里比（热进程第 3 次）
+    hot3 = [v[2] for v in READER_RESULTS.values()]
+    gap = max(hot3) / min(hot3)
+
     print(
-        """1. **报「读 parquet 花了 X ms」之前，先把口径说清楚。**
+        f"""1. **报「读 parquet 花了 X ms」之前，先把口径说清楚。**
    同一个文件、同一份数据，四个 reader、几个端点、冷热两种进程状态，
-   实测跨度 34 ms ~ 1543 ms —— 差 40 多倍。口径就是结论的一部分。
+   实测跨度 {lo:.0f} ms ~ {hi:.0f} ms —— 差 {hi / lo:.0f} 倍。口径就是结论的一部分。
 
 2. **「读慢」和「物化慢」是两回事。**
    DuckDB 的 parquet 扫描只占三成，剩下七成在「收集结果 + 转 Arrow」。
    下游要的是 Arrow 还是 python 元组，决定的是这七成里的一大半。
 
 3. **行组数是选 reader 之前必须看的第一个数。**
-   1 个行组的文件，单线程 SIMD 的 carquet 最快；
-   拆成 8 个行组，Polars 的行组级并行就吃上了（快 2~3 倍），DuckDB 也跟上，
-   单线程的 carquet 反倒慢了 —— 因为 ZSTD 按行组独立压缩，
-   **拆行组是拿文件体积换并行**（15.1 MB → 18.8 MB，多核的净赚、单线程的净亏）。
+   1 个行组的文件，{fastest_one[0]} 最快（{fastest_one[1][0]:.1f} ms）；
+   拆成 8 个行组，Polars 的行组级并行就吃上了（快 {p_gain:.1f} 倍），
+   DuckDB 也跟上（快 {d_gain:.1f} 倍），
+   单线程的 carquet {c_txt} —— 因为 ZSTD 按行组独立压缩，
+   **拆行组是拿文件体积换并行**（15.1 MB → 18.8 MB，多核的净赚、单线程的没占到便宜）。
 
 4. **「列式」还是那个结论，但更精确了一层。**
    差的不只是格式（Parquet vs CSV vs .duckdb），
-   还有 **reader** —— 同一个格式，换个 reader 能差 3 倍。
+   还有 **reader** —— 同一个格式，换个 reader 能差 {gap:.1f} 倍。
    引擎之间的比较（前面的 demo）只是这个问题的一半。
 
 5. **carquet 是可选加彩，不是必须。**

@@ -505,7 +505,8 @@ def scenario_timing(con: duckdb.DuckDBPyConnection, good: Path, repeat: int) -> 
     medians: list[float] = []
     for name, fn in cases:
         samples = timed(fn)
-        medians.append(statistics.median(samples))
+        # 存**表里显示的那个数**（一位小数）—— 后面的倍数要跟读者看到的一致。
+        medians.append(round(statistics.median(samples), 1))
         print(
             "  "
             + common.pad(name, 56)

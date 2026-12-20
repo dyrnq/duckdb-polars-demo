@@ -112,10 +112,13 @@ def main() -> None:
 
             duck_min = min(duck_times) * 1000
             polars_min = min(polars_times) * 1000
-            print(f"  DuckDB      中位 {duck_med * 1000:8.1f} ms   最小 {duck_min:8.1f} ms")
-            print(f"  Polars      中位 {polars_med * 1000:8.1f} ms   最小 {polars_min:8.1f} ms")
-            winner = "DuckDB" if duck_med < polars_med else "Polars"
-            speedup = max(duck_med, polars_med) / min(duck_med, polars_med)
+            # 倍数要用**表里显示的那个数**算 —— 读者看到的口径就是这两个。
+            duck_shown = round(duck_med * 1000, 1)
+            polars_shown = round(polars_med * 1000, 1)
+            print(f"  DuckDB      中位 {duck_shown:8.1f} ms   最小 {duck_min:8.1f} ms")
+            print(f"  Polars      中位 {polars_shown:8.1f} ms   最小 {polars_min:8.1f} ms")
+            winner = "DuckDB" if duck_shown < polars_shown else "Polars"
+            speedup = max(duck_shown, polars_shown) / min(duck_shown, polars_shown)
             print(f"  更快        {winner}（{speedup:.2f}×）")
 
             report.append(

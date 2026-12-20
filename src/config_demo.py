@@ -4,7 +4,7 @@
 
     DuckDB  FROM range(10)      表函数当数据源
             CALL pragma_version() 表函数当语句
-            SET threads=2        连接级配置，170 个开关
+            SET threads=2        连接级配置，一百多个开关
 
     Polars  pl.select(pl.int_range(10))
             pl.sql("select ...")  自带的 SQL 引擎
@@ -27,7 +27,7 @@
 > **③ 配置的生效范围不一样：DuckDB 是连接级，Polars 是进程级。**
 >
 > DuckDB `SET threads=2` 只影响**这个连接**（另一个连接还是默认值），
-> `RESET` 能还原，`current_setting()` 能读回来 —— 170 个设置都能查。
+> `RESET` 能还原，`current_setting()` 能读回来 —— 每个设置都能查。
 > Polars 的执行配置是**环境变量**，且**必须在 import polars 之前设**：
 > 运行中改 `os.environ`，`pl.thread_pool_size()` 纹丝不动。
 
@@ -51,6 +51,11 @@ import duckdb
 import polars as pl
 
 import common
+
+
+def settings_count(con: duckdb.DuckDBPyConnection) -> int:
+    """DuckDB 当前版本能列出来的设置个数（版本之间会变，别写死）。"""
+    return int(con.execute("SELECT count(*) FROM duckdb_settings()").fetchone()[0])
 
 
 def section(title: str) -> None:
@@ -230,7 +235,11 @@ def scenario_polars_sql() -> None:
         ("生命周期", "跟着连接 / 跟着数据库文件", "跟着那个 Python 对象"),
         ("全局入口", "`con.sql()`，连接级", "`pl.sql()` 存在，但每次都是新上下文"),
         ("DML", "insert / update / delete 都支持", "只支持 select / create table"),
-        ("系统函数", "170 个设置 + 几百个函数", "少很多，`current_setting` 就没有"),
+        (
+            "系统函数",
+            f"{settings_count(duckdb.connect())} 个设置 + 几百个函数",
+            "少很多，`current_setting` 就没有",
+        ),
     ]
     print("    " + common.pad("维度", 14) + common.pad("DuckDB", 40) + "Polars")
     print("    " + "-" * 74)
@@ -395,7 +404,11 @@ def scenario_conclusion() -> None:
         ("自己写 SQL", "`con.sql(...)`，完整方言", "`pl.sql()`，**方言小得多**"),
         ("SQL 里建表", "建在 catalog 里，别的语句能看见", "`SQLContext` 里能建；全局建完就丢"),
         ("SQL 里 INSERT", "支持", '❌ "statement type is not supported"'),
-        ("系统函数 / 设置", "几百个函数 + 170 个设置", "少很多，`current_setting` 就没有"),
+        (
+            "系统函数 / 设置",
+            f"几百个函数 + {settings_count(duckdb.connect())} 个设置",
+            "少很多，`current_setting` 就没有",
+        ),
         ("配置的作用域", "**连接级**：别的连接不受影响", "**进程级**：整个进程共享"),
         ("配置什么时候能改", "运行时随时改，`RESET` 能还原", "**只能启动时**（环境变量）"),
         ("配置能不能读回", "能：`current_setting()` 能读", "只有 `pl.thread_pool_size()`"),
@@ -420,7 +433,10 @@ def scenario_conclusion() -> None:
     print("       所以「Polars 支持 SQL」这句话，得看是哪个意思。")
     print()
     print("    ③ **配置的作用域和时机都不一样。**")
-    print("       DuckDB：连接级，运行时可改、可读回、可 RESET，170 个都能查；")
+    print(
+        "       DuckDB：连接级，运行时可改、可读回、可 RESET，"
+        f"{settings_count(duckdb.connect())} 个都能查；"
+    )
     print("       Polars：进程级，环境变量，**启动时定死**，运行时改不动。")
     print("       这一条在「一个进程要跑多个不同配置的查询」时最要命 ——")
     print("       DuckDB 开两个连接就行，Polars 只能起两个进程。")

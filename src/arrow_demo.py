@@ -5,7 +5,7 @@
 
   1. 「Arrow 的版本」其实是**三层**，各管各的：发行版、磁盘格式版本、ABI。
   2. **ABI 里根本没有版本号** —— 共享靠的是「布局不变 + 所有权回调」，
-     不是靠版本协商。所以三个框架版本差得很远（26.0.1 / 2.1.0 / 2.0.0）照样互通。
+     不是靠版本协商。所以三个框架版本差得很远（26.0.1 / 2.1.0 / 2.0.1）照样互通。
   3. 跨框架的共同入口是 `__arrow_c_stream__`（**不是** `__arrow_c_array__`）。
   4. **零拷贝有边界**：定宽列过 polars 是真零拷贝（而且地址稳定），
      字符串列**每次导出都重建缓冲区**；
@@ -660,7 +660,7 @@ def sec6_types() -> None:
             ]
         )
     print_table(
-        ["Arrow 类型", "pyarrow（参考）", "polars 2.1", "duckdb 2.0", "值"],
+        ["Arrow 类型", "pyarrow（参考）", "polars 2.1", f"duckdb {duckdb.__version__}", "值"],
         rows,
         ["<", "<", "<", "<", ">"],
     )
@@ -851,7 +851,10 @@ def sec7_ipc_files() -> None:
         f"原因（实测 duckdb {duckdb.__version__} 的 `duckdb_extensions()`，共 {len(known)} 项）："
     )
     print(f"  清单里**没有 `arrow`** —— {'arrow' not in known}")
-    print("  → 不是「默认没装、装一下就行」：DuckDB 2.0 的官方扩展清单里压根没有这一项。")
+    print(
+        f"  → 不是「默认没装、装一下就行」：DuckDB {duckdb.__version__} "
+        "的官方扩展清单里压根没有这一项。"
+    )
     print("  → 所以 Arrow IPC 文件这条路，duckdb 是**读不了也写不了**，")
     print("    而这不是「版本太老」，是「没有这个 reader/writer」。")
     print()
@@ -879,8 +882,9 @@ def _probe_stream_child() -> None:
     """子进程：polars 直接吃 DuckDB 的 relation 会怎样。
 
     跑在子进程里有两个原因：
-      1. `pl.from_arrow(rel)` 会让 nanobind 在**退出时**报引用泄漏 —— 那些警告
-         走 stderr，隔离出来才看得清楚，也不会污染主 demo 的输出。
+      1. `pl.from_arrow(rel)` 在 **2.0.0 上**会让 nanobind 在**退出时**报引用泄漏 ——
+         那些警告走 stderr，隔离出来才看得清楚，也不会污染主 demo 的输出。
+         （2.0.1 上不漏了，但子进程照样隔离 —— 形状探测需要各自一份 connection。）
       2. DuckDB 一个 connection 只能有一个 open result，探测之间得各自拿一份。
     """
     con = duckdb.connect()
@@ -1028,16 +1032,28 @@ def sec8_duckdb_endpoints() -> None:
 
     leak_lines = sum(1 for ln in proc.stderr.splitlines() if "nanobind: leaked" in ln)
     ctrl_leak = sum(1 for ln in ctrl.stderr.splitlines() if "nanobind: leaked" in ln)
+    print()
+    print("  **顺带看一眼 nanobind 的引用泄漏**（子进程退出时打在 stderr 上）：")
+    print(f"    直连那版 stderr 里有 **{leak_lines}** 条 `nanobind: leaked`；")
+    print(f"    同一段代码**只去掉 `pl.from_arrow(rel)` 这一行**，是 {ctrl_leak} 条。")
+    print()
     if leak_lines:
-        print("  还有一个更隐蔽的：**polars 直连 relation 会在退出时触发 nanobind 引用泄漏**。")
-        print(f"  实测 —— 直连那版 stderr 里有 {leak_lines} 条 `nanobind: leaked`；")
-        print(f"  同一段代码**只去掉 `pl.from_arrow(rel)` 这一行**，就是 {ctrl_leak} 条。")
-        print()
-        print("  → 所以 `pl.from_arrow(con.sql(...))` 这种写法是**又错形状、又漏引用**，")
-        print("    两个问题叠在一起。")
-        print()
-        print("  **结论：polars 要吃 DuckDB 的结果，先 `.to_arrow_table()`。**")
-        print("  这不是啰嗦 —— 上面那条 `to_arrow_table()` 就是绕开这个坑的那一步。")
+        print("    → **会漏**（2.0.0 实测是 3 条）。")
+        print("      漏的是**DuckDB 自己**的 nanobind 对象 ——")
+        for ln in proc.stderr.splitlines():
+            if "leaked type" in ln:
+                print(f"        {ln.strip()}")
+        print("      所以 `pl.from_arrow(con.sql(...))` 这种写法是**又错形状、又漏引用**，")
+        print("      两个问题叠在一起。")
+    else:
+        print("    → **一条都没有** —— DuckDB 2.0.1 把这个泄漏修好了")
+        print("      （2.0.0 上同样的代码实测是 3 条 `nanobind: leaked`，")
+        print("        漏的是 27 个实例 + 2 个类型 + 10 个函数，全是 `_duckdb.*` 的东西）。")
+        print("      所以「又错形状、又漏引用」现在只剩「错形状」这一条。")
+    print()
+    print("  **结论：polars 要吃 DuckDB 的结果，还是先 `.to_arrow_table()`。**")
+    print("  这不是啰嗦 —— 上面那条 `to_arrow_table()` 就是绕开这个坑的那一步，")
+    print("  而且**泄漏修没修跟形状对不对是两回事**：形状这一条 2.0.1 上照旧。")
     print()
 
 
@@ -1053,7 +1069,7 @@ def conclusion() -> None:
     print()
     print("2. **共享不是靠版本对齐，是靠约定。** 布局标准化 + `release` 回调移交所有权，")
     print("   再加上统一的 `__arrow_c_stream__` 入口 —— 这三样让 pyarrow 26 / polars 2.1 /")
-    print("   duckdb 2.0 互相传数据毫无障碍，版本差多远都不影响。")
+    print(f"   duckdb {duckdb.__version__} 互相传数据毫无障碍，版本差多远都不影响。")
     print()
     print("3. **零拷贝是列的性质，不是 DataFrame 的性质。** 定宽列过 polars 地址不变")
     print("   （连续两次导出还是同一块）；字符串列**每次导出都重建缓冲区**；")
@@ -1067,13 +1083,18 @@ def conclusion() -> None:
     print("   **改型只动 schema，不动数据** —— 接住的那几行，值一个字节不差。")
     print()
     print("5. **磁盘格式的实际互通范围比「版本向后兼容」小得多。**")
-    print("   Arrow IPC 文件 pyarrow / polars 都能读写，**duckdb 2.0 读不了也写不了** ——")
+    print(
+        "   Arrow IPC 文件 pyarrow / polars 都能读写，"
+        f"**duckdb {duckdb.__version__} 读不了也写不了** ——"
+    )
     print("   不是版本太老，是它的扩展清单里压根没有 `arrow` 这一项。")
     print()
     print("6. **polars 吃 DuckDB 的 relation 有坑。** `pl.from_arrow(con.sql(...))`")
-    print("   **不报错，但给的是一列 struct 的 Series**（shape (3,) 而不是 (3, 2)），")
-    print("   退出时还会报 nanobind 引用泄漏；同一个 stream 换成 pyarrow 读就是对的。")
+    print("   **不报错，但给的是一列 struct 的 Series**（shape (3,) 而不是 (3, 2)）；")
+    print("   同一个 stream 换成 pyarrow 读就是对的。")
     print("   → 先 `.to_arrow_table()`，别直接喂 relation。")
+    print("   （2.0.0 上还会报 nanobind 引用泄漏，**2.0.1 修好了** ——")
+    print("     但泄漏修没修跟形状对不对是两回事，形状这条照旧。）")
     print()
     print("7. **实用结论**：跨框架传数据优先传**定宽列**，或者先统一 schema 再传；")
     print("   遇到新类型先在两个框架各读一遍确认能不能过 —— 这就是本 demo 在做的事。")
