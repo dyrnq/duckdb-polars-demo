@@ -12,6 +12,11 @@
 > 这是**同一个引擎换了版本**之后自己变了的地方，升级前必须重查。
 > 这一段的两版对照是用一个独立的 venv（`polars==2.1.0`）跟本项目的 venv（`2.2.0`）
 > 各跑一遍同一段代码量出来的，报错原文照抄。
+>
+> 两次升级的**完整逐条记录**（含怎么测的、连带改了哪些 demo、性能表口径）在
+> [`版本升级记录`](changes/README.md)：
+> [DuckDB 2.0.0 → 2.0.1](changes/duckdb-2.0.0-to-2.0.1.md)（第 297~304 条）、
+> [Polars 2.1.0 → 2.2.0](changes/polars-2.1.0-to-2.2.0.md)（第 305~323 条）。
 
 | # | 差异 | DuckDB | Polars | 对齐方式 |
 | --- | --- | --- | --- | --- |
@@ -323,7 +328,7 @@
 | 306 | `mean()` / `median()` 遇到非数值列 | `AVG(VARCHAR)` → `Binder Error: No function matches the given name and argument types 'avg(VARCHAR)'` | **2.2 起抛 `InvalidOperationError`**（2.1 静默给 `None`） | 「空」和「不能算」现在分得清了；想保留旧行为得自己兜 |
 | 307 | SQL 里字符串函数的返回类型 | `length()` → BIGINT | **2.2 起 Int64**（2.1 是 UInt32） | 对齐了 —— UInt32 窄，量大了会溢出 |
 | 308 | 传列当标量参数时报什么错 | —— | **2.2 起是 `ShapeError`**（2.1 是 `ComputeError`） | 只写 `except ComputeError:` 会漏接；改成 `except PolarsError` |
-| 309 | `from_dicts` 遇到多出来的键 | —— | **2.2 起抛 `ComputeError: extra key in dict 1: "b"`**（2.1 静默丢掉那个键） | 显式给 schema，或先把键统一 |
+| 309 | `from_dicts` 遇到多出来的键 | —— | **2.2 起抛 `ComputeError: extra key in dict 1: "b"`**（2.1 静默丢掉那个键）—— 只在 `infer_schema_length` **小于行数**时触发，用默认值两版一样 | 显式给 schema，或先把键统一 |
 | 310 | Polars 的 SQL 方言能改表 | `INSERT` / `UPDATE` / `DELETE` 齐全，带约束和事务 | **2.2 起 SQLContext 里有 DML**（2.1 是 `statement type is not supported`） | 但**没有约束、没有事务** —— 见下一条 |
 | 311 | SQL 里插重复主键 | `Constraint Error: Duplicate key "id: 1" violates primary key constraint.` | **Polars 2.2 静默插进去**：`create table pk (id integer primary key)` 照收不误，插两遍 id=1 得到 2 行 | 主键 / unique / not null 在 Polars 的 SQL 里**只是语法、不生效** |
 | 312 | Polars 的 SQL 方言能建视图和宏 | `CREATE VIEW` / `CREATE MACRO`，catalog 级、跨连接持久 | **2.2 起 SQLContext 里有**（2.1 是 `statement type is not supported`） | 但**只在那个 context 里** —— 换个 context 就是 `relation 'v' was not found` |

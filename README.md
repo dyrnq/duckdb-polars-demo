@@ -295,6 +295,19 @@ bash scripts/ci_demos.sh 200000 3 ci-out    # 输出目录默认 ci-out/
 
 「语义差异总表」里的「第 N~M 条在某某里展开」都改成了链接，点进去就是那一节。
 
+## 版本升级记录
+
+上面的 11 篇按**主题**分。这一组按**版本**分 —— 每篇是一次依赖升级的逐条实测记录：
+这次改了什么、怎么测出来的、哪些结论跟着变了。
+
+| 升级 | 查出的变更 | 总表行 |
+| --- | --- | --- |
+| [DuckDB 2.0.0 → 2.0.1](docs/changes/duckdb-2.0.0-to-2.0.1.md) | 10 处（另 1 处只在 demo 里） | 第 297~304 条 |
+| [Polars 2.1.0 → 2.2.0](docs/changes/polars-2.1.0-to-2.2.0.md) | 19 处（另 1 处只在 demo 里） | 第 305~323 条 |
+
+[升级流程与模板](docs/changes/README.md)里写着**下次升级照着怎么走** —— 从「旧版钉在独立 venv 里」
+到「写死的版本号改成从库里取」，共 12 步，每步都有判据。
+
 ## 目录结构
 
 ```
@@ -311,7 +324,11 @@ duckdb-polars-demo/
 │   ├── 07-file-formats.md
 │   ├── 08-structured-data.md
 │   ├── 09-interop-and-arrow.md
-│   └── 10-semantic-differences.md
+│   ├── 10-semantic-differences.md
+│   └── changes/             # 版本升级记录：每次依赖升级的逐条实测（另算一条轴）
+│       ├── README.md        # 升级流程与模板：下次升级照这份走
+│       ├── duckdb-2.0.0-to-2.0.1.md
+│       └── polars-2.1.0-to-2.2.0.md
 ├── pyproject.toml          # uv 项目定义与依赖
 ├── .python-version         # 锁定 Python 3.13
 ├── .github/
