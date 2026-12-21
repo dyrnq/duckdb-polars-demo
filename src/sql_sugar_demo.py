@@ -173,7 +173,7 @@ def scenario_order_by_all(con: duckdb.DuckDBPyConnection) -> None:
     print("    DuckDB 升序默认 **NULLS LAST**，Polars 升序默认 **NULLS FIRST**。")
     print("    上面两张 Polars 表就是证据：默认那张 region=NULL 在**最前**，")
     print("    写上 `nulls_last=True` 之后才和 DuckDB 一致（在最后）。")
-    print("    这一条 README 的语义差异表里也记着（第 8 条）。")
+    print("    这一条语义差异总表里也记着（第 8 条）。")
 
     print("\n  对账（两边都按 NULLS LAST 排）：")
     ok, why = common.compare_frames(duck_frame, pol, ["region", "channel", "cnt"])
@@ -413,7 +413,7 @@ def scenario_nulls_first_last(con: duckdb.DuckDBPyConnection) -> None:
     print("    Polars  升序 → NULLS **FIRST**    降序 → NULLS **FIRST**")
     print()
     print("  → 两个引擎的默认值**正好相反，而且两个方向都相反**。")
-    print("    不写就静默不一样 —— 这一条 README 的语义差异表里也记着（第 8 条）。")
+    print("    不写就静默不一样 —— 这一条语义差异总表里也记着（第 8 条）。")
     print()
 
     for direction, nulls in [("ASC", "NULLS LAST"), ("DESC", "NULLS FIRST")]:

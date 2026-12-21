@@ -503,7 +503,7 @@ def scenario_conclusion() -> None:
     print("    · 派生列的口径是业务规则 → 放 DuckDB 的生成列里，引擎帮你守住；")
     print("      放 Polars 就得自己保证每次重算（或者干脆别派生）；")
     print("    · 数据字典（列是干什么的）→ DuckDB 的 `COMMENT ON` 写进文件，")
-    print("      比在 README 里维护一张表可靠；")
+    print("      比在文档里维护一张表可靠；")
     print("    · 中间结果别急着建表 → DuckDB 用 `CREATE TEMP TABLE`，")
     print("      不落盘、连接关了自动消失；")
     print("      Polars 侧就写成个 Python 变量（LazyFrame 甚至可以不物化）。")
