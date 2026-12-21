@@ -5,7 +5,7 @@
   它不会直接失败，而是把中间结果**落到 temp_directory**（默认 `.tmp`），
   慢一点，但能跑完。真落不了盘才抛 `OutOfMemoryException`，
   而且报错里直接写着怎么改（降线程数 / 关插入序保持 / 调大上限）。
-* Polars：2.1 里 `collect(engine="streaming")` 还在（`streaming=True` 在 2.0 已被删），
+* Polars：2.2 里 `collect(engine="streaming")` 还在（`streaming=True` 在 2.0 已被删），
   而且 **2.x 的默认引擎已经是流式的**。但 Polars **没有任何内存上限旋钮** ——
   `pl.Config` 里没有，环境变量里也没有。它只有「少用内存」的办法，没有「不许超过」的开关。
 
@@ -39,7 +39,25 @@ GROUPS = 100_000
 
 # 内存上限的候选阶梯（MB）。DuckDB「能落盘」的窗口很窄，而且会随数据量挪位置，
 # 所以脚本开头会**试**出一个合适的上限，而不是写死一个。
-LIMIT_LADDER = (10, 20, 30, 40, 50, 60, 80, 100)
+#
+# 阶梯在 10~20MB 之间**插了细档**：窗口窄的时候，粗档（10 → 20）会整个跨过去 ——
+# 10MB 贴着失败线（跑得完，但下一次就未必），20MB 又已经宽到压根不用落盘。
+# 中间几档才是真正「既落盘、又离失败点还有距离」的地方。
+LIMIT_LADDER = (10, 12, 14, 16, 18, 20, 30, 40, 50, 60, 80, 100)
+
+# 每个 (上限, 线程数) 组合要**连跑几遍**才算「跑完」。
+#
+# 为什么不跑一遍就够：后面所有场景都在同一个连接上把这条查询**跑很多遍**
+# （场景 2/3/5/7 都要用这个上限）。只跑一遍的话，选出来的上限可能只是**碰巧**
+# 过了第一次 —— 下一次分配就撞顶，demo 直接挂掉。
+# 连跑几遍都过了，才说明这个上限是**真的能用**的。
+PROBE_RUNS = 3
+
+# 「落了盘」的判据：溢写至少这么多字节才算数。
+#
+# 溢写太少的（比如 163,840 字节）说明工作集**几乎**装得下 —— 那一轮磁盘 I/O
+# 的开销根本看不出来，场景 7 的对比就成了两行差不多的数。
+MIN_SPILL_BYTES = 1_000_000
 
 # 在独立子进程里跑的测量脚本：只做一件事，然后报自己的峰值 RSS。
 # 隔离进程是必须的 —— 峰值没法在同一个进程里复位。
@@ -294,7 +312,7 @@ def polars_lf(src: Path) -> pl.LazyFrame:
 
 
 def probe_limit(src: Path, spill_root: Path, mb: int, threads: int) -> tuple[bool, int]:
-    """试一个 (上限, 线程数) 组合，返回 (跑完了吗, 落盘字节数)。"""
+    """试一个 (上限, 线程数) 组合，返回 (连跑 PROBE_RUNS 遍都跑完了吗, 落盘字节数)。"""
     d = spill_root / f"probe_{mb}MB_{threads}t"
     shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
@@ -303,16 +321,20 @@ def probe_limit(src: Path, spill_root: Path, mb: int, threads: int) -> tuple[boo
     con.execute(f"SET threads={threads}")
     ok = True
     with SpillWatcher(d) as watcher:
-        try:
-            con.sql(group_sql(src)).fetchall()
-        except Exception:
-            ok = False
+        for _ in range(PROBE_RUNS):
+            try:
+                con.sql(group_sql(src)).fetchall()
+            except Exception:
+                ok = False
+                break
     con.close()
     return ok, watcher.peak_bytes
 
 
 def pick_limit(src: Path, spill_root: Path) -> tuple[int, list[tuple[int, bool, int, bool, int]]]:
     """挑一个「4 线程能落盘跑完、8 线程会 OOM」的上限（MB）。
+
+    「跑完」= **同一个连接上连跑 PROBE_RUNS 遍都跑完**（理由见 PROBE_RUNS）。
 
     返回 (选中的 MB, 试出来的记录列表)。每条记录是
     (MB, 4 线程跑完了吗, 4 线程落盘字节, 8 线程跑完了吗, 8 线程落盘字节)。
@@ -323,13 +345,13 @@ def pick_limit(src: Path, spill_root: Path) -> tuple[int, list[tuple[int, bool, 
         ok8, s8 = probe_limit(src, spill_root, mb, 8)
         tried.append((mb, ok4, s4, ok8, s8))
 
-    # 理想的上限：4 线程能落盘跑完、8 线程会 OOM
-    cands = [t for t in tried if t[1] and t[2] > 0 and not t[3]]
+    # 理想的上限：4 线程连跑都过、落了盘（溢写够多）、8 线程会 OOM
+    cands = [t for t in tried if t[1] and t[2] >= MIN_SPILL_BYTES and not t[3]]
     if cands:
         # 取**最大**的那个 —— 4 线程离自己的失败点最远，
         # 而 8 线程 OOM 那一侧本来就是边界，不该再往它身上加压。
         return max(cands, key=lambda t: t[0])[0], tried
-    # 退而求其次：只要 4 线程能落盘跑完（8 线程可能也跑得完）
+    # 退而求其次：只要 4 线程连跑都过、落了盘（8 线程可能也跑得完）
     fallback = [t for t in tried if t[1] and t[2] > 0]
     if fallback:
         return max(fallback, key=lambda t: t[0])[0], tried
@@ -390,15 +412,23 @@ def scenario_spill(src: Path, spill: Path, limit_mb: int, tried: list) -> None:
     print("\n  先回答一个问题：**这个上限定多少？**")
     print("  DuckDB「能落盘」的窗口其实很窄 —— 上限太小，缓冲区管理器的固定开销")
     print("  就把预算吃光了，直接 OOM；上限太大，中间状态又装得下，压根不用落盘。")
-    print("  所以这里不写死，而是**试**出来（每个组合都真跑一遍）：")
+    print("  所以这里不写死，而是**试**出来 —— 每个组合都真跑几遍：")
+    print(f"  「跑完」的标准是**同一个连接上连跑 {PROBE_RUNS} 遍都跑完**：")
+    print("  后面每个场景都要在这个上限下把这条查询跑好几遍，只跑一遍的话，")
+    print("  选出来的上限可能只是**碰巧**过了第一次 —— 下一次分配就撞顶。")
     print()
-    print("    " + common.pad("上限", 10) + common.pad("4 线程", 30) + "8 线程")
-    print("    " + "-" * 66)
+    print(
+        "    "
+        + common.pad("上限", 10)
+        + common.pad(f"4 线程（连跑 {PROBE_RUNS} 遍）", 32)
+        + f"8 线程（连跑 {PROBE_RUNS} 遍）"
+    )
+    print("    " + "-" * 70)
     for mb, ok4, s4, ok8, s8 in tried:
-        left = f"跑完，落盘 {s4:,} 字节" if ok4 else "OOM"
-        right = f"跑完，落盘 {s8:,} 字节" if ok8 else "OOM"
+        left = f"连跑都过，落盘 {s4:,} 字节" if ok4 else "OOM"
+        right = f"连跑都过，落盘 {s8:,} 字节" if ok8 else "OOM"
         mark = "   <= 选中" if mb == limit_mb else ""
-        print("    " + common.pad(f"{mb}MB", 10) + common.pad(left, 30) + right + mark)
+        print("    " + common.pad(f"{mb}MB", 10) + common.pad(left, 32) + right + mark)
 
     con = connect(spill)
     con.execute(f"SET memory_limit='{limit_mb}MB'")
@@ -770,10 +800,28 @@ def scenario_performance(src: Path, spill: Path, limit_mb: int, repeat: int) -> 
         + common.pad_left("结果行数", 11)
     )
     print("  " + "-" * 72)
-    spilled = 0
+    spilled: int | None = None
     for label, fn, watch_dir in results:
+        # 预热和计时**放在同一个 try 里**：这个上限是贴着失败线试出来的，
+        # 在某些机器上连跑第 2 遍就可能撞上限（macOS CI 上就撞过）。
+        # 一行失败只该毁掉那一行 —— 后面几行（Polars 那边）还得跑，
+        # demo 不该因为一行 OOM 就整个退出。
         try:
             fn()
+            times: list[float] = []
+            value = 0
+            if watch_dir is None:
+                for _ in range(repeat):
+                    t0 = time.perf_counter()
+                    value = fn()
+                    times.append(time.perf_counter() - t0)
+            else:
+                with SpillWatcher(watch_dir) as watcher:
+                    for _ in range(repeat):
+                        t0 = time.perf_counter()
+                        value = fn()
+                        times.append(time.perf_counter() - t0)
+                spilled = watcher.peak_bytes
         except Exception as exc:
             print(
                 "  "
@@ -783,20 +831,6 @@ def scenario_performance(src: Path, spill: Path, limit_mb: int, repeat: int) -> 
                 + common.pad_left("-", 11)
             )
             continue
-        times: list[float] = []
-        value = 0
-        if watch_dir is None:
-            for _ in range(repeat):
-                t0 = time.perf_counter()
-                value = fn()
-                times.append(time.perf_counter() - t0)
-        else:
-            with SpillWatcher(watch_dir) as watcher:
-                for _ in range(repeat):
-                    t0 = time.perf_counter()
-                    value = fn()
-                    times.append(time.perf_counter() - t0)
-            spilled = watcher.peak_bytes
         med = statistics.median(times)
         print(
             "  "
@@ -815,7 +849,13 @@ def scenario_performance(src: Path, spill: Path, limit_mb: int, repeat: int) -> 
     ok, why = common.compare_frames(duck_frame, polars_rows, ["g"])
     print("\n  对账（两个引擎对同一份 parquet 做的同一个聚合，逐组比对）：")
     print(f"    DuckDB vs Polars -> {'✅' if ok else '❌'} {why}")
-    print(f"    （落盘那一行跑了 {repeat} 次，期间最多写了 {spilled:,} 字节到 temp_directory。）")
+    if spilled is None:
+        print("    （带上限那一行中途撞了上限，没跑完 —— 那一行的数字不算数，")
+        print("      上面的表里它显示的是异常类型，不是耗时。）")
+    else:
+        print(
+            f"    （落盘那一行跑了 {repeat} 次，期间最多写了 {spilled:,} 字节到 temp_directory。）"
+        )
 
     con_u.close()
     con_c.close()
