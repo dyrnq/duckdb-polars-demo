@@ -8,6 +8,13 @@
 # macOS 那边没有 /proc，机器状态的读法不一样（os.getloadavg() /
 # ru_maxrss / os.sysconf），所以它报出来的负载数字跟 Linux 本来就不可比；
 # 两个平台各存各的 artifact，别把它们混在一起看。
+#
+# action 版本（2026-12-21 核过 —— 升之前先读对应版本的 action.yml，
+# 别凭印象改输入名，setup-uv 那个尤其容易搞错）：
+#   actions/checkout         v7       v5 起 node24，v6 起凭据写进单独的文件
+#   astral-sh/setup-uv       v10.4.2  v8 起改成不可变发布，不再发大版本 tag
+#   actions/upload-artifact  v7       v5 起同名 artifact 合并，不再报「已存在」
+# 这三个都是手动升的（仓库里没配 dependabot），落后几个大版本是常事。
 name: CI
 
 permissions:
@@ -42,8 +49,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           # 这里**故意不传** Python 版本。
           #
@@ -54,6 +61,9 @@ jobs:
           #
           # Python 版本用 .python-version 锁就够了：uv 自己会读它
           # （实测 ubuntu runner 跟着它下 managed 3.13，macOS 用系统的 3.13）。
+          #
+          # 版本号写全（v10.4.2）不是啰嗦 —— setup-uv 从 v8 起改成不可变发布，
+          # **不再发大版本 tag**：`@v10` / `@v10.4` 都是 404，只能钉完整版本号。
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -72,10 +82,13 @@ jobs:
   demos:
     name: demos (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # 全部 demo 本地跑完约 200~210 秒（63 个，compress_demo 一个就占 44 秒 ——
-    # 它要写 zstd 的各个级别，L19 一次就十秒；quantifier_demo 占 33~37 秒 ——
-    # 它的代价场景要做 20 万 × 1 千的范围连接；reader_demo 占 15 秒 ——
-    # 它给每个 reader 都起新进程冷测一遍；similarity_demo 占 10 秒 ——
+    # 全部 demo 本地跑完约 230 秒（69 个 —— 2026-12-21 在本机跑
+    # `bash scripts/ci_demos.sh 200000 3` 实测；compress_demo 一个就占 44 秒 ——
+    # 它要写 zstd 的各个级别，L19 一次就 9.5 秒；quantifier_demo 占 35 秒 ——
+    # 它的代价场景要做 20 万 × 1 千的范围连接；reader_demo 占 16 秒 ——
+    # 它给每个 reader 都起新进程冷测一遍；json_full_demo 占 12 秒 ——
+    # 它把 JSON 扩展的全特性过了 10 节；recursive_demo 占 10 秒 ——
+    # 它要比递归 CTE 和两种手写迭代的代价；similarity_demo 占 10 秒 ——
     # 它要比 Polars 手写的编辑距离；concurrency_demo 占 10 秒 ——
     # 它要真的开好几个子进程去抢锁）；给 30 分钟富余量，
     # 免得某个 demo 卡死把 runner 占满六小时
@@ -85,10 +98,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           # 同 lint 那个 job：Python 版本由 .python-version 决定，setup-uv 不收这个输入
+          # （版本号写全的原因也同那边：setup-uv v8 起不发大版本 tag）
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
@@ -109,9 +123,13 @@ jobs:
       # 每次 CI 的结果都留在 artifact 里：每个 demo 一个 .out（完整输出，
       # 含性能表和逐值对账的结论），外加 SUMMARY.md。
       # if: always() —— demo 挂了也要把已经跑出来的输出留下来。
+      #
+      # artifact 名字带 matrix.os，所以两个平台各存各的（见文件头那段）。
+      # upload-artifact v5 起同名 artifact 会**合并**而不是报错 —— 重跑某个
+      # job 时撞不到「artifact 已存在」的坑了。
       - name: Upload demo outputs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: demo-output-${{ matrix.os }}
           path: ci-out/
